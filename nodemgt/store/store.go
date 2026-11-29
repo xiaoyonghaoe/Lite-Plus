@@ -707,10 +707,20 @@ func (s *Store) DeleteOutbound(id string) error {
 func (s *Store) ListRoutes(nodeUUID string) ([]models.Route, error) {
 	var rows []models.Route
 	q := s.db.Order("priority ASC, created_at ASC")
-	if nodeUUID != "" {
-		q = q.Where("node_uuid = ?", nodeUUID)
+	if err := q.Find(&rows).Error; err != nil {
+		return nil, err
 	}
-	return rows, q.Find(&rows).Error
+	nodeUUID = strings.TrimSpace(nodeUUID)
+	if nodeUUID == "" {
+		return rows, nil
+	}
+	filtered := make([]models.Route, 0, len(rows))
+	for _, row := range rows {
+		if RouteAppliesToNode(row, nodeUUID) {
+			filtered = append(filtered, row)
+		}
+	}
+	return filtered, nil
 }
 
 func (s *Store) UpsertRoute(row *models.Route) error {

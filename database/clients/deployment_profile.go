@@ -107,7 +107,7 @@ func (profile *DeploymentProfile) UnmarshalJSON(data []byte) error {
 }
 
 func defaultDeploymentProfile(client models.Client) DeploymentProfile {
-	profile := DeploymentProfile{Platform: "linux"}
+	profile := DeploymentProfile{Platform: "linux", DisableAutoUpdate: true}
 	overlayTrafficResetFromClient(&profile, client)
 	return profile
 }

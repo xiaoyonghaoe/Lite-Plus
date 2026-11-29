@@ -100,8 +100,29 @@ func deleteNodeTx(tx *gorm.DB, nodeUUID string) error {
 	if err := deleteWhere(tx, &models.Outbound{}, "node_uuid = ?", nodeUUID); err != nil {
 		return err
 	}
-	if err := deleteWhere(tx, &models.Route{}, "node_uuid = ?", nodeUUID); err != nil {
-		return err
+	if tx.Migrator().HasTable(&models.Route{}) {
+		var routes []models.Route
+		if err := tx.Find(&routes).Error; err != nil {
+			return err
+		}
+		for i := range routes {
+			keep, changed := RemoveNodeFromRoute(&routes[i], nodeUUID)
+			if !changed {
+				continue
+			}
+			if !keep {
+				if err := tx.Delete(&models.Route{}, "id = ?", routes[i].ID).Error; err != nil {
+					return err
+				}
+				continue
+			}
+			if err := tx.Model(&models.Route{}).Where("id = ?", routes[i].ID).Updates(map[string]any{
+				"node_uuid": routes[i].NodeUUID,
+				"rule_json": routes[i].RuleJSON,
+			}).Error; err != nil {
+				return err
+			}
+		}
 	}
 	if err := deleteWhere(tx, &models.Certificate{}, "node_uuid = ?", nodeUUID); err != nil {
 		return err
@@ -156,6 +177,17 @@ func purgeMissingNodesTx(tx *gorm.DB) error {
 	} {
 		if err := add(model); err != nil {
 			return err
+		}
+	}
+	if tx.Migrator().HasTable(&models.Route{}) {
+		var routes []models.Route
+		if err := tx.Find(&routes).Error; err != nil {
+			return err
+		}
+		for _, r := range routes {
+			for _, id := range RouteNodeUUIDs(r) {
+				seen[id] = struct{}{}
+			}
 		}
 	}
 	for id := range seen {

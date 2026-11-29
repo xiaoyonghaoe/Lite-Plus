@@ -43,6 +43,17 @@ func (s *Store) applyRouteHA(row *models.Route) error {
 		return err
 	}
 	rule := routeRuleMap(row.RuleJSON)
+	nodeUUIDs := RouteNodeUUIDs(*row)
+	if len(nodeUUIDs) == 0 {
+		return fmt.Errorf("%w: node required", ErrInvalid)
+	}
+	row.NodeUUID = nodeUUIDs[0]
+	if len(nodeUUIDs) > 1 {
+		rule["node_uuids"] = nodeUUIDs
+		rule["inbound_id"] = ""
+	} else {
+		delete(rule, "node_uuids")
+	}
 	strategy := normalizeRouteStrategy(ruleString(rule, "strategy"))
 	primary := ruleString(rule, "primary_outbound_id")
 	if primary == "" {
@@ -50,6 +61,14 @@ func (s *Store) applyRouteHA(row *models.Route) error {
 	}
 	if primary == "" {
 		return fmt.Errorf("%w: outbound required", ErrInvalid)
+	}
+	if len(nodeUUIDs) > 1 {
+		if strategy == chainStrategyFailover {
+			return fmt.Errorf("%w: multi-node route does not support failover", ErrInvalid)
+		}
+		if primary != "direct" && primary != "block" {
+			return fmt.Errorf("%w: multi-node route only supports direct or block outbound", ErrInvalid)
+		}
 	}
 	backupDirect := ruleBool(rule, "backup_direct") || strings.EqualFold(ruleString(rule, "backup_outbound_id"), "direct")
 	backup := ruleString(rule, "backup_outbound_id")

@@ -126,6 +126,45 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=lite-icon-0e86dd" />
     <script type="module" crossorigin src="/assets/index.ByzvVV7V.js"></script>
     <link rel="stylesheet" crossorigin href="/assets/index.Dpvgc7wQ.css">
+    <style id="lite-responsive-override">
+      .lite-page-shell,
+      .max-w-\[1420px\] {
+        max-width: min(100%, 2560px) !important;
+        padding-left: clamp(0.75rem, 2vw, 2rem) !important;
+        padding-right: clamp(0.75rem, 2vw, 2rem) !important;
+      }
+      @media (max-width: 1120px) {
+        .lite-page-shell {
+          max-width: 100% !important;
+        }
+      }
+      section[aria-label="Server list"] {
+        grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)) !important;
+        align-items: stretch !important;
+        gap: clamp(0.75rem, 1vw, 1rem) !important;
+      }
+      @media (min-width: 1800px) {
+        section[aria-label="Server list"] {
+          grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr)) !important;
+        }
+      }
+      main.lite-page-shell {
+        padding-top: clamp(0.75rem, 1.8vh, 1.5rem) !important;
+      }
+      section.min-h-\[300px\] {
+        min-height: clamp(210px, 26vh, 300px) !important;
+      }
+      @media (max-height: 820px) {
+        section.min-h-\[300px\] > div {
+          padding-top: 1.125rem !important;
+          padding-bottom: 1.125rem !important;
+        }
+        main.lite-page-shell > div > section.mt-8 {
+          margin-top: 1.25rem !important;
+          margin-bottom: 0.75rem !important;
+        }
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>

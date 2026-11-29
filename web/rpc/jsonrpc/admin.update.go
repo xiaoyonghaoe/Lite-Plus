@@ -2,14 +2,9 @@ package jsonrpc
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/nuomiiiii/lite/database/auditlog"
-	"github.com/nuomiiiii/lite/database/metricstore"
-	"github.com/nuomiiiii/lite/pkg/config"
-	"github.com/nuomiiiii/lite/pkg/metric"
 	"github.com/nuomiiiii/lite/pkg/rpc"
 	"github.com/nuomiiiii/lite/pkg/selfupdate"
 )
@@ -64,25 +59,8 @@ func adminStartSelfUpdate(ctx context.Context, req *rpc.JsonRpcRequest) (any, *r
 }
 
 func resolveSelfUpdateCapability() selfupdate.Capability {
-	capability := selfupdate.DetectCapability()
-	if !capability.Supported {
-		return capability
+	return selfupdate.Capability{
+		Supported: false,
+		Reason:    "disabled_for_fork",
 	}
-	settings, err := config.GetManyAs[metricstore.MetricStoreConfig]()
-	if err != nil {
-		capability.Supported = false
-		capability.Reason = "metric_configuration_unavailable"
-		return capability
-	}
-	if metricstore.ResolveDriverFromConfig(settings.Driver, settings.DSN) != metric.DriverSQLite {
-		capability.Supported = false
-		capability.Reason = "external_metric_database"
-		return capability
-	}
-	workingDir, err := os.Getwd()
-	if err != nil || !selfupdate.PathWithinData(settings.DSN, filepath.Join(workingDir, "data"), workingDir) {
-		capability.Supported = false
-		capability.Reason = "metrics_database_outside_data_directory"
-	}
-	return capability
 }
