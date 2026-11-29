@@ -61,22 +61,70 @@ func TestMultiNodeRouteListAndDeleteNode(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotFound)
 }
 
-func TestMultiNodeRouteRejectsCustomOutboundAndFailover(t *testing.T) {
+func TestMultiNodeRouteRejectsUncoveredOutboundAndAllowsSharedOutbound(t *testing.T) {
 	st := testDB(t)
 
+	// Outbound only on n1 cannot be used by a route on [n1, n2].
+	singleOut := &models.Outbound{
+		NodeUUID: "n1",
+		Name:     "only-n1",
+		Protocol: "socks",
+		Enabled:  true,
+	}
+	require.NoError(t, st.UpsertOutbound(singleOut))
 	badOut := &models.Route{
 		NodeUUID: "n1",
 		Name:     "bad-outbound",
 		Enabled:  true,
-		RuleJSON: `{"node_uuids":["n1","n2"],"outbound_id":"out-custom"}`,
+		RuleJSON: `{"node_uuids":["n1","n2"],"outbound_id":"` + singleOut.ID + `"}`,
 	}
 	require.ErrorIs(t, st.UpsertUserRoute(badOut), ErrInvalid)
 
-	badFailover := &models.Route{
-		NodeUUID: "n1",
-		Name:     "bad-failover",
-		Enabled:  true,
-		RuleJSON: `{"node_uuids":["n1","n2"],"outbound_id":"direct","strategy":"failover","backup_outbound_id":"out-custom"}`,
+	// Outbound natively bound to [n1, n2] CAN be used by a route on [n1, n2].
+	sharedOut := &models.Outbound{
+		NodeUUID:     "n1",
+		Name:         "shared-us",
+		Protocol:     "socks",
+		Enabled:      true,
+		SettingsJSON: `{"node_uuids":["n1","n2"],"address":"1.2.3.4","port":1080}`,
 	}
-	require.ErrorIs(t, st.UpsertUserRoute(badFailover), ErrInvalid)
+	require.NoError(t, st.UpsertOutbound(sharedOut))
+
+	// Duplicate tag on overlapping node n2 is rejected; non-overlapping node n3 is allowed.
+	require.ErrorIs(t, st.UpsertOutbound(&models.Outbound{
+		NodeUUID: "n2",
+		Name:     "shared-us",
+		Protocol: "socks",
+		Enabled:  true,
+	}), ErrConflict)
+	require.NoError(t, st.UpsertOutbound(&models.Outbound{
+		NodeUUID: "n3",
+		Name:     "shared-us",
+		Protocol: "socks",
+		Enabled:  true,
+	}))
+
+	// ListOutbounds returns sharedOut on both n1 and n2.
+	outN1, err := st.ListOutbounds("n1")
+	require.NoError(t, err)
+	require.Len(t, outN1, 2)
+	outN2, err := st.ListOutbounds("n2")
+	require.NoError(t, err)
+	require.Len(t, outN2, 1)
+	require.Equal(t, sharedOut.ID, outN2[0].ID)
+
+	goodRoute := &models.Route{
+		NodeUUID: "n1",
+		Name:     "use-shared",
+		Enabled:  true,
+		RuleJSON: `{"node_uuids":["n1","n2"],"outbound_id":"` + sharedOut.ID + `"}`,
+	}
+	require.NoError(t, st.UpsertUserRoute(goodRoute))
+
+	// Deleting n1 keeps sharedOut on n2 with node_uuid promoted to n2.
+	require.NoError(t, st.DeleteNode("n1"))
+	gotOb, err := st.GetOutbound(sharedOut.ID)
+	require.NoError(t, err)
+	require.Equal(t, "n2", gotOb.NodeUUID)
+	require.Equal(t, []string{"n2"}, OutboundNodeUUIDs(*gotOb))
 }

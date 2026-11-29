@@ -74,11 +74,8 @@ func (s *Store) applyRouteHA(row *models.Route) error {
 		return fmt.Errorf("%w: outbound required", ErrInvalid)
 	}
 	if len(nodeUUIDs) > 1 {
-		if strategy == chainStrategyFailover {
-			return fmt.Errorf("%w: multi-node route does not support failover", ErrInvalid)
-		}
-		if primary != "direct" && primary != "block" {
-			return fmt.Errorf("%w: multi-node route only supports direct or block outbound", ErrInvalid)
+		if err := s.routeOutboundOKNodes(nodeUUIDs, primary); err != nil {
+			return err
 		}
 	}
 	backupDirect := ruleBool(rule, "backup_direct") || strings.EqualFold(ruleString(rule, "backup_outbound_id"), "direct")
@@ -108,12 +105,12 @@ func (s *Store) applyRouteHA(row *models.Route) error {
 	}
 	members := []string{primary}
 	if !backupDirect {
-		if err := s.routeOutboundOK(row.NodeUUID, backup); err != nil {
+		if err := s.routeOutboundOKNodes(nodeUUIDs, backup); err != nil {
 			return err
 		}
 		members = append(members, backup)
 	}
-	if err := s.routeOutboundOK(row.NodeUUID, primary); err != nil {
+	if err := s.routeOutboundOKNodes(nodeUUIDs, primary); err != nil {
 		return err
 	}
 	group, err := s.upsertRouteGroupOutbound(row, existingGroup, members, backupDirect, fallback)
@@ -135,7 +132,7 @@ func (s *Store) applyRouteHA(row *models.Route) error {
 	return s.UpsertRoute(row)
 }
 
-func (s *Store) routeOutboundOK(nodeUUID, id string) error {
+func (s *Store) routeOutboundOKNodes(nodeUUIDs []string, id string) error {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return fmt.Errorf("%w: outbound required", ErrInvalid)
@@ -150,14 +147,14 @@ func (s *Store) routeOutboundOK(nodeUUID, id string) error {
 	if settingsFlag(row.SettingsJSON, "chain_managed") || settingsFlag(row.SettingsJSON, "route_managed") {
 		return fmt.Errorf("%w: outbound required", ErrInvalid)
 	}
-	if strings.TrimSpace(row.NodeUUID) != strings.TrimSpace(nodeUUID) {
-		return fmt.Errorf("%w: outbound required", ErrInvalid)
+	if !OutboundCoversAllNodes(*row, nodeUUIDs) {
+		return fmt.Errorf("%w: outbound does not cover all route nodes", ErrInvalid)
 	}
 	return nil
 }
 
 func (s *Store) upsertRouteGroupOutbound(route *models.Route, existingID string, members []string, backupDirect, fallback bool) (*models.Outbound, error) {
-	settings, _ := json.Marshal(map[string]any{
+	settingsMap := map[string]any{
 		"route_id":        route.ID,
 		"route_managed":   true,
 		"chain_group":     true,
@@ -166,7 +163,11 @@ func (s *Store) upsertRouteGroupOutbound(route *models.Route, existingID string,
 		"fallback_direct": fallback && !backupDirect,
 		"member_ids":      members,
 		"interval":        "1m",
-	})
+	}
+	if routeNodes := RouteNodeUUIDs(*route); len(routeNodes) > 1 {
+		settingsMap["node_uuids"] = routeNodes
+	}
+	settings, _ := json.Marshal(settingsMap)
 	row := &models.Outbound{
 		NodeUUID:     route.NodeUUID,
 		Core:         s.routeGroupCore(route.NodeUUID, members[0]),

@@ -633,16 +633,18 @@ func (s *Store) DeleteInbound(id string) error {
 func (s *Store) ListOutbounds(nodeUUID string) ([]models.Outbound, error) {
 	var rows []models.Outbound
 	q := s.db.Order("created_at ASC")
-	if nodeUUID != "" {
-		q = q.Where("node_uuid = ?", nodeUUID)
-	}
 	if err := q.Find(&rows).Error; err != nil {
 		return nil, err
 	}
+	nodeUUID = strings.TrimSpace(nodeUUID)
+	filtered := make([]models.Outbound, 0, len(rows))
 	for i := range rows {
-		rows[i] = OpenOutboundSecrets(rows[i])
+		if nodeUUID != "" && !OutboundAppliesToNode(rows[i], nodeUUID) {
+			continue
+		}
+		filtered = append(filtered, OpenOutboundSecrets(rows[i]))
 	}
-	return rows, nil
+	return filtered, nil
 }
 
 func reservedOutboundTag(name string) bool {
@@ -659,10 +661,11 @@ func (s *Store) UpsertOutbound(row *models.Outbound) error {
 		return fmt.Errorf("%w: outbound required", ErrInvalid)
 	}
 	row.Name = strings.TrimSpace(row.Name)
-	row.NodeUUID = strings.TrimSpace(row.NodeUUID)
-	if row.Name == "" || row.NodeUUID == "" {
+	nodeUUIDs := OutboundNodeUUIDs(*row)
+	if row.Name == "" || len(nodeUUIDs) == 0 {
 		return fmt.Errorf("%w: name and node required", ErrInvalid)
 	}
+	row.NodeUUID = nodeUUIDs[0]
 	if reservedOutboundTag(row.Name) {
 		return fmt.Errorf("%w: outbound_tag_reserved", ErrInvalid)
 	}
@@ -673,16 +676,18 @@ func (s *Store) UpsertOutbound(row *models.Outbound) error {
 			}
 		}
 	}
-	q := s.db.Model(&models.Outbound{}).Where("node_uuid = ? AND name = ?", row.NodeUUID, row.Name)
+	var sameName []models.Outbound
+	q := s.db.Where("name = ?", row.Name)
 	if strings.TrimSpace(row.ID) != "" {
 		q = q.Where("id <> ?", row.ID)
 	}
-	var n int64
-	if err := q.Count(&n).Error; err != nil {
+	if err := q.Find(&sameName).Error; err != nil {
 		return err
 	}
-	if n > 0 {
-		return fmt.Errorf("%w: outbound_tag_duplicate", ErrConflict)
+	for _, existing := range sameName {
+		if OutboundNodesOverlap(nodeUUIDs, OutboundNodeUUIDs(existing)) {
+			return fmt.Errorf("%w: outbound_tag_duplicate", ErrConflict)
+		}
 	}
 	if row.ID == "" {
 		row.ID = newID()

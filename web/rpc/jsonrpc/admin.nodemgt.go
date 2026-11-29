@@ -916,6 +916,7 @@ func outboundView(row models.Outbound) map[string]any {
 	return map[string]any{
 		"id":                 row.ID,
 		"node_uuid":          row.NodeUUID,
+		"node_uuids":         store.OutboundNodeUUIDs(opened),
 		"core":               row.Core,
 		"name":               row.Name,
 		"protocol":           row.Protocol,
@@ -956,33 +957,39 @@ func nodemgtOutboundUpsert(ctx context.Context, req *rpc.JsonRpcRequest) (any, *
 	}
 	var p struct {
 		models.Outbound
-		Address          string `json:"address"`
-		DestPort         int    `json:"dest_port"`
-		Username         string `json:"username"`
-		Password         string `json:"password"`
-		UUID             string `json:"uuid"`
-		Flow             string `json:"flow"`
-		DomainStrategy   string `json:"domain_strategy"`
-		Transport        string `json:"transport"`
-		Security         string `json:"security"`
-		SNI              string `json:"sni"`
-		ALPN             string `json:"alpn"`
-		Fingerprint      string `json:"fingerprint"`
-		WSPath           string `json:"ws_path"`
-		WSHost           string `json:"ws_host"`
-		GRPCService      string `json:"grpc_service"`
-		SSMethod         string `json:"ss_method"`
-		ViaOutbound      string `json:"via_outbound"`
-		RealityPublicKey string `json:"reality_public_key"`
-		RealityShortID   string `json:"reality_short_id"`
-		SpiderX          string `json:"spider_x"`
-		SourceInboundID  string `json:"source_inbound_id"`
+		NodeUUIDs        []string `json:"node_uuids"`
+		Address          string   `json:"address"`
+		DestPort         int      `json:"dest_port"`
+		Username         string   `json:"username"`
+		Password         string   `json:"password"`
+		UUID             string   `json:"uuid"`
+		Flow             string   `json:"flow"`
+		DomainStrategy   string   `json:"domain_strategy"`
+		Transport        string   `json:"transport"`
+		Security         string   `json:"security"`
+		SNI              string   `json:"sni"`
+		ALPN             string   `json:"alpn"`
+		Fingerprint      string   `json:"fingerprint"`
+		WSPath           string   `json:"ws_path"`
+		WSHost           string   `json:"ws_host"`
+		GRPCService      string   `json:"grpc_service"`
+		SSMethod         string   `json:"ss_method"`
+		ViaOutbound      string   `json:"via_outbound"`
+		RealityPublicKey string   `json:"reality_public_key"`
+		RealityShortID   string   `json:"reality_short_id"`
+		SpiderX          string   `json:"spider_x"`
+		SourceInboundID  string   `json:"source_inbound_id"`
 	}
 	if err := req.BindParams(&p); err != nil {
 		return nil, rpc.MakeError(rpc.InvalidParams, err.Error(), nil)
 	}
-	if strings.TrimSpace(p.Name) == "" || strings.TrimSpace(p.NodeUUID) == "" {
+	nodeUUIDs := store.NormalizeRouteNodeUUIDs(p.NodeUUID, p.NodeUUIDs)
+	if strings.TrimSpace(p.Name) == "" || len(nodeUUIDs) == 0 {
 		return nil, rpc.MakeError(rpc.InvalidParams, "name and node required", nil)
+	}
+	p.NodeUUID = nodeUUIDs[0]
+	if len(nodeUUIDs) > 1 {
+		p.ViaOutbound = ""
 	}
 	if p.Protocol == "" {
 		p.Protocol = "freedom"
@@ -1037,6 +1044,9 @@ func nodemgtOutboundUpsert(ctx context.Context, req *rpc.JsonRpcRequest) (any, *
 		"spider_x":           p.SpiderX,
 		"source_inbound_id":  p.SourceInboundID,
 	}
+	if len(nodeUUIDs) > 1 {
+		cfgMap["node_uuids"] = nodeUUIDs
+	}
 	if strings.EqualFold(p.Protocol, "shadowsocks") {
 		method := strings.TrimSpace(p.SSMethod)
 		if method == "" {
@@ -1048,11 +1058,18 @@ func nodemgtOutboundUpsert(ctx context.Context, req *rpc.JsonRpcRequest) (any, *
 	}
 	cfg, _ := json.Marshal(cfgMap)
 	p.SettingsJSON = string(cfg)
+	var affectedNodes []string
+	if strings.TrimSpace(p.ID) != "" {
+		if existing, err := st.GetOutbound(p.ID); err == nil && existing != nil {
+			affectedNodes = append(affectedNodes, store.OutboundNodeUUIDs(*existing)...)
+		}
+	}
 	if err := st.UpsertOutbound(&p.Outbound); err != nil {
 		return nil, nodemgtErr(err)
 	}
+	affectedNodes = append(affectedNodes, store.OutboundNodeUUIDs(p.Outbound)...)
 	_ = nodemgtAudit(ctx, st, "nodemgt.outbound.upsert", p.ID, p.Name)
-	nodemgtPush(st, p.NodeUUID)
+	nodemgtPushNodes(st, affectedNodes...)
 	return outboundView(p.Outbound), nil
 }
 
@@ -1069,11 +1086,12 @@ func nodemgtOutboundDelete(ctx context.Context, req *rpc.JsonRpcRequest) (any, *
 	if err != nil {
 		return nil, nodemgtErr(err)
 	}
+	targetNodes := store.OutboundNodeUUIDs(*row)
 	if err := st.DeleteOutbound(p.ID); err != nil {
 		return nil, nodemgtErr(err)
 	}
 	_ = nodemgtAudit(ctx, st, "nodemgt.outbound.delete", p.ID, row.Name)
-	nodemgtPush(st, row.NodeUUID)
+	nodemgtPushNodes(st, targetNodes...)
 	return map[string]any{"ok": true}, nil
 }
 
@@ -1198,26 +1216,14 @@ func nodemgtRouteUpsert(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc
 	if strings.TrimSpace(p.OutboundID) == "" {
 		return nil, rpc.MakeError(rpc.InvalidParams, "outbound required", nil)
 	}
-	if len(nodeUUIDs) > 1 {
-		if strings.EqualFold(strings.TrimSpace(p.Strategy), "failover") {
-			return nil, rpc.MakeError(rpc.InvalidParams, "multi-node route does not support failover", nil)
-		}
-		if p.OutboundID != "direct" && p.OutboundID != "block" {
-			return nil, rpc.MakeError(rpc.InvalidParams, "multi-node route only supports direct or block outbound", nil)
-		}
-		p.BackupOutboundID = ""
-		p.Strategy = "none"
-	}
 	backupDirect := false
-	if len(nodeUUIDs) <= 1 {
-		if p.BackupDirect != nil {
-			backupDirect = *p.BackupDirect
-		} else if strings.EqualFold(strings.TrimSpace(p.BackupOutboundID), "direct") {
-			backupDirect = true
-		}
+	if p.BackupDirect != nil {
+		backupDirect = *p.BackupDirect
+	} else if strings.EqualFold(strings.TrimSpace(p.BackupOutboundID), "direct") {
+		backupDirect = true
 	}
 	fallbackDirect := false
-	if len(nodeUUIDs) <= 1 && p.FallbackDirect != nil {
+	if p.FallbackDirect != nil {
 		fallbackDirect = *p.FallbackDirect
 	}
 	ruleMap := map[string]any{
