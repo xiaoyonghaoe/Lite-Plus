@@ -1134,6 +1134,7 @@ func routeView(row models.Route) map[string]any {
 		"created_at":         row.CreatedAt,
 		"updated_at":         row.UpdatedAt,
 		"inbound_id":         s.InboundID,
+		"inbound_ids":        store.RouteInboundIDs(row),
 		"outbound_id":        outbound,
 		"backup_outbound_id": backup,
 		"strategy":           strategy,
@@ -1155,6 +1156,7 @@ func nodemgtRouteUpsert(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc
 		models.Route
 		NodeUUIDs        []string `json:"node_uuids"`
 		InboundID        string   `json:"inbound_id"`
+		InboundIDs       []string `json:"inbound_ids"`
 		OutboundID       string   `json:"outbound_id"`
 		BackupOutboundID string   `json:"backup_outbound_id"`
 		Strategy         string   `json:"strategy"`
@@ -1170,9 +1172,27 @@ func nodemgtRouteUpsert(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc
 	if err := req.BindParams(&p); err != nil {
 		return nil, rpc.MakeError(rpc.InvalidParams, err.Error(), nil)
 	}
-	nodeUUIDs := store.NormalizeRouteNodeUUIDs(p.NodeUUID, p.NodeUUIDs)
+	st := nodemgtST()
+	inboundIDs := store.NormalizeRouteInboundIDs(p.InboundID, p.InboundIDs)
+	var nodeUUIDs []string
+	if len(inboundIDs) > 0 {
+		derived := make([]string, 0, len(inboundIDs))
+		for _, inbID := range inboundIDs {
+			baseID, _ := inboundcfg.SplitVirtualInboundID(inbID)
+			inb, err := st.GetInbound(baseID)
+			if err != nil {
+				return nil, nodemgtErr(err)
+			}
+			derived = append(derived, inb.NodeUUID)
+		}
+		nodeUUIDs = store.NormalizeRouteNodeUUIDs("", derived)
+		p.InboundID = inboundIDs[0]
+	} else {
+		nodeUUIDs = store.NormalizeRouteNodeUUIDs(p.NodeUUID, p.NodeUUIDs)
+		p.InboundID = ""
+	}
 	if strings.TrimSpace(p.Name) == "" || len(nodeUUIDs) == 0 {
-		return nil, rpc.MakeError(rpc.InvalidParams, "name and node required", nil)
+		return nil, rpc.MakeError(rpc.InvalidParams, "name and inbound or node required", nil)
 	}
 	p.NodeUUID = nodeUUIDs[0]
 	if strings.TrimSpace(p.OutboundID) == "" {
@@ -1185,7 +1205,6 @@ func nodemgtRouteUpsert(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc
 		if p.OutboundID != "direct" && p.OutboundID != "block" {
 			return nil, rpc.MakeError(rpc.InvalidParams, "multi-node route only supports direct or block outbound", nil)
 		}
-		p.InboundID = ""
 		p.BackupOutboundID = ""
 		p.Strategy = "none"
 	}
@@ -1216,13 +1235,15 @@ func nodemgtRouteUpsert(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc
 		"port":                p.Port,
 		"source":              p.Source,
 	}
+	if len(inboundIDs) > 1 {
+		ruleMap["inbound_ids"] = inboundIDs
+	}
 	if len(nodeUUIDs) > 1 {
 		ruleMap["node_uuids"] = nodeUUIDs
 	}
 	rule, _ := json.Marshal(ruleMap)
 	p.RuleJSON = string(rule)
 	row := p.Route
-	st := nodemgtST()
 	var affectedNodes []string
 	if strings.TrimSpace(row.ID) != "" {
 		if existing, err := st.GetRoute(row.ID); err == nil {

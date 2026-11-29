@@ -461,8 +461,11 @@ func (s *Store) inboundHasManualForwarding(id string) error {
 		if settingsFlag(row.RuleJSON, "chain_managed") {
 			continue
 		}
-		if routeRuleInboundID(row.RuleJSON) == id {
-			return fmt.Errorf("%w: chain_route_in_use", ErrConflict)
+		for _, inbID := range RouteInboundIDs(row) {
+			baseID, _ := inboundcfg.SplitVirtualInboundID(inbID)
+			if baseID == id {
+				return fmt.Errorf("%w: chain_route_in_use", ErrConflict)
+			}
 		}
 	}
 	var outs []models.Outbound

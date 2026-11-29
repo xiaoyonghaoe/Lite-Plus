@@ -101,12 +101,16 @@ func deleteNodeTx(tx *gorm.DB, nodeUUID string) error {
 		return err
 	}
 	if tx.Migrator().HasTable(&models.Route{}) {
+		dropInbSet := make(map[string]struct{}, len(inboundIDs))
+		for _, id := range inboundIDs {
+			dropInbSet[id] = struct{}{}
+		}
 		var routes []models.Route
 		if err := tx.Find(&routes).Error; err != nil {
 			return err
 		}
 		for i := range routes {
-			keep, changed := RemoveNodeFromRoute(&routes[i], nodeUUID)
+			keep, changed := RemoveNodeFromRoute(&routes[i], nodeUUID, dropInbSet)
 			if !changed {
 				continue
 			}

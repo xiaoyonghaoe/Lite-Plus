@@ -50,9 +50,20 @@ func (s *Store) applyRouteHA(row *models.Route) error {
 	row.NodeUUID = nodeUUIDs[0]
 	if len(nodeUUIDs) > 1 {
 		rule["node_uuids"] = nodeUUIDs
-		rule["inbound_id"] = ""
 	} else {
 		delete(rule, "node_uuids")
+	}
+	inboundIDs := RouteInboundIDs(*row)
+	if len(inboundIDs) > 0 {
+		rule["inbound_id"] = inboundIDs[0]
+		if len(inboundIDs) > 1 {
+			rule["inbound_ids"] = inboundIDs
+		} else {
+			delete(rule, "inbound_ids")
+		}
+	} else {
+		rule["inbound_id"] = ""
+		delete(rule, "inbound_ids")
 	}
 	strategy := normalizeRouteStrategy(ruleString(rule, "strategy"))
 	primary := ruleString(rule, "primary_outbound_id")

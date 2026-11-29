@@ -189,6 +189,7 @@ func (s *Store) NodeSnapshot(nodeUUID string) (map[string]any, error) {
 			inboundIDs[inboundcfg.FormatVirtualInboundID(in.ID, tag)] = struct{}{}
 		}
 	}
+	routes = ExpandRoutesForSnapshot(routes, inboundIDs)
 	userIDs := make([]string, 0, len(users))
 	for _, u := range users {
 		userIDs = append(userIDs, u.ID)

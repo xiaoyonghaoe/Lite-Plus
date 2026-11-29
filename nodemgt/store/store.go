@@ -564,6 +564,58 @@ func (s *Store) DeleteInbound(id string) error {
 		if _, err := detachInboundChainsTx(tx, id); err != nil {
 			return err
 		}
+		if tx.Migrator().HasTable(&models.Route{}) {
+			var routes []models.Route
+			if err := tx.Find(&routes).Error; err != nil {
+				return err
+			}
+			for i := range routes {
+				if settingsFlag(routes[i].RuleJSON, "chain_managed") {
+					continue
+				}
+				keep, changed, remInbs := RemoveInboundFromRoute(&routes[i], id)
+				if !changed {
+					continue
+				}
+				if !keep {
+					if err := tx.Delete(&models.Route{}, "id = ?", routes[i].ID).Error; err != nil {
+						return err
+					}
+					continue
+				}
+				// Recompute node_uuids from remaining inbounds
+				var remBaseIDs []string
+				for _, rid := range remInbs {
+					b, _ := inboundcfg.SplitVirtualInboundID(rid)
+					if b != "" {
+						remBaseIDs = append(remBaseIDs, b)
+					}
+				}
+				if len(remBaseIDs) > 0 {
+					var remNodes []string
+					if err := tx.Model(&models.Inbound{}).Where("id IN ?", remBaseIDs).Pluck("node_uuid", &remNodes).Error; err != nil {
+						return err
+					}
+					normNodes := NormalizeRouteNodeUUIDs("", remNodes)
+					if len(normNodes) > 0 {
+						routes[i].NodeUUID = normNodes[0]
+						rule := routeRuleMap(routes[i].RuleJSON)
+						if len(normNodes) > 1 {
+							rule["node_uuids"] = normNodes
+						} else {
+							delete(rule, "node_uuids")
+						}
+						routes[i].RuleJSON = marshalRouteRule(rule)
+					}
+				}
+				if err := tx.Model(&models.Route{}).Where("id = ?", routes[i].ID).Updates(map[string]any{
+					"node_uuid": routes[i].NodeUUID,
+					"rule_json": routes[i].RuleJSON,
+				}).Error; err != nil {
+					return err
+				}
+			}
+		}
 		if err := tx.Where("inbound_id = ? OR inbound_id LIKE ?", id, id+"#%").Delete(&models.Grant{}).Error; err != nil {
 			return err
 		}
@@ -725,8 +777,11 @@ func (s *Store) ListRoutes(nodeUUID string) ([]models.Route, error) {
 
 func (s *Store) UpsertRoute(row *models.Route) error {
 	if !settingsFlag(row.RuleJSON, "chain_managed") {
-		if id := routeRuleInboundID(row.RuleJSON); id != "" && s.InboundBoundToChain(id) {
-			return fmt.Errorf("%w: chain_in_use", ErrConflict)
+		for _, inbID := range RouteInboundIDs(*row) {
+			baseID, _ := inboundcfg.SplitVirtualInboundID(inbID)
+			if baseID != "" && s.InboundBoundToChain(baseID) {
+				return fmt.Errorf("%w: chain_in_use", ErrConflict)
+			}
 		}
 	}
 	if row.ID == "" {

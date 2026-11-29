@@ -57,14 +57,15 @@ type Result struct {
 }
 
 type routeRuleSpec struct {
-	InboundID  string `json:"inbound_id"`
-	OutboundID string `json:"outbound_id"`
-	Domain     string `json:"domain"`
-	IP         string `json:"ip"`
-	Network    string `json:"network"`
-	Protocol   string `json:"protocol"`
-	Port       string `json:"port"`
-	Source     string `json:"source"`
+	InboundID  string   `json:"inbound_id"`
+	InboundIDs []string `json:"inbound_ids"`
+	OutboundID string   `json:"outbound_id"`
+	Domain     string   `json:"domain"`
+	IP         string   `json:"ip"`
+	Network    string   `json:"network"`
+	Protocol   string   `json:"protocol"`
+	Port       string   `json:"port"`
+	Source     string   `json:"source"`
 }
 
 func parseTarget(raw string, fallbackPort int) (domain string, ip netip.Addr, port int) {
@@ -268,13 +269,20 @@ func matchRouteSpec(
 	var reasons []string
 	var warns []string
 
-	// 1. Inbound filter (exact match including virtual inbound id#tag)
-	ruleInb := strings.TrimSpace(spec.InboundID)
-	if ruleInb != "" {
+	// 1. Inbound filter (exact match including virtual inbound id#tag, supports multi-inbound)
+	ruleInbs := store.NormalizeRouteInboundIDs(spec.InboundID, spec.InboundIDs)
+	if len(ruleInbs) > 0 {
 		if inboundID == "" {
 			return false, fmt.Sprintf("规则限定入站，测试未选择对应入站"), nil
 		}
-		if ruleInb != inboundID {
+		matchedInb := false
+		for _, cand := range ruleInbs {
+			if cand == inboundID {
+				matchedInb = true
+				break
+			}
+		}
+		if !matchedInb {
 			return false, "入站不匹配", nil
 		}
 		reasons = append(reasons, "入站匹配")
