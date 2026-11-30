@@ -29,6 +29,7 @@ import (
 	"github.com/nuomiiiii/lite/database/tasks"
 	"github.com/nuomiiiii/lite/nodemgt/control"
 	"github.com/nuomiiiii/lite/nodemgt/ops"
+	"github.com/nuomiiiii/lite/nodemgt/routetest"
 	"github.com/nuomiiiii/lite/nodemgt/store"
 	"github.com/nuomiiiii/lite/nodemgt/subhttp"
 	"github.com/nuomiiiii/lite/pkg/config"
@@ -872,6 +873,34 @@ func registerScheduledWork() {
 		}
 	}); err != nil {
 		logger.ErrorArgs("server", "Failed to add certificate auto-renew task:", err)
+	}
+	if err := corn.AddFunc("nodemgt:geo-sync", "@every 30m", func() {
+		st := store.New(dbcore.GetDBInstance())
+		if !st.GeoRepoSyncDue(time.Now().UTC()) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		state, changed, err := st.SyncGeoRepo(ctx, nil)
+		if err != nil {
+			logger.Warnf("nodemgt", "geo repo auto-sync: %v", err)
+			return
+		}
+		if changed {
+			routetest.ClearSRSCache()
+			if ids, err := st.NodeIDsWithGeoRoutes(); err == nil {
+				for _, id := range ids {
+					if err := control.EnqueueApplyConfig(st, id); err == nil {
+						_ = control.PushPending(st, id)
+					}
+				}
+			}
+			if state.Manifest != nil {
+				logger.Infof("nodemgt", "geo repo updated to version %s", state.Manifest.Version)
+			}
+		}
+	}); err != nil {
+		logger.ErrorArgs("server", "Failed to add geo repo auto-sync task:", err)
 	}
 	if err := corn.AddFuncInLocation("notifier:expire", "0 0 9 * * *", timeutil.BeijingLocation, notifier.CheckExpireScheduledWork); err != nil {
 		logger.ErrorArgs("server", "Failed to add expire notification scheduled task:", err)

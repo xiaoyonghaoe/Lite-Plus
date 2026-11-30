@@ -5,13 +5,14 @@ import (
 	"bytes"
 	"compress/zlib"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"math/bits"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -620,67 +621,42 @@ func init() {
 	}
 }
 
-// SRS cache loader for route testing
+// SRS cache loader for route testing (strictly uses the user's configured GitHub Geodata repo).
 type cachedSRS struct {
 	rs       *SRSRuleSet
-	url      string
+	cacheKey string
 	loadedAt time.Time
 }
 
 var (
-	srsCacheMu sync.Mutex
-	srsCache   = map[string]cachedSRS{}
+	srsCacheMu    sync.Mutex
+	srsCache      = map[string]cachedSRS{}
+	srsHTTPClient *http.Client
 )
 
-func srsCandidateURLs(st *store.Store, kind, code string) []string {
-	kind = strings.ToLower(strings.TrimSpace(kind))
-	code = strings.ToLower(strings.TrimSpace(code))
-	var out []string
-	add := func(u string) {
-		u = strings.TrimSpace(u)
-		if u == "" {
-			return
-		}
-		for _, exist := range out {
-			if exist == u {
-				return
-			}
-		}
-		out = append(out, u)
-	}
-	if st != nil {
-		for _, src := range st.GeoRuleSources() {
-			if src.Enabled && src.Kind == kind && src.Code == code {
-				add(src.SRSURL)
-				add(src.URL)
-			}
-		}
-	}
-	for _, src := range store.BuiltinGeoRuleSources() {
-		if src.Kind == kind && src.Code == code {
-			add(src.SRSURL)
-		}
-	}
-	repo := "sing-geosite"
-	if kind == "geoip" {
-		repo = "sing-geoip"
-	}
-	escaped := url.PathEscape(kind + "-" + code + ".srs")
-	add("https://raw.githubusercontent.com/SagerNet/" + repo + "/rule-set/" + escaped)
-	add("https://cdn.jsdelivr.net/gh/SagerNet/" + repo + "@rule-set/" + escaped)
-	return out
+// ClearSRSCache evicts both in-memory and on-disk cached .srs rule-sets so newly synced
+// repository versions take effect immediately in route testing.
+func ClearSRSCache() {
+	srsCacheMu.Lock()
+	srsCache = map[string]cachedSRS{}
+	srsCacheMu.Unlock()
+	cacheDir := filepath.Join(os.TempDir(), "lite-plus-geo-cache")
+	_ = os.RemoveAll(cacheDir)
 }
 
 func loadSRSRuleSet(ctx context.Context, st *store.Store, kind, code string) (*SRSRuleSet, error) {
-	urls := srsCandidateURLs(st, kind, code)
-	if len(urls) == 0 {
-		return nil, fmt.Errorf("no srs url for %s:%s", kind, code)
+	if st == nil {
+		return nil, fmt.Errorf("geodata github repository is not configured")
 	}
-	key := kind + ":" + code
-	primaryURL := urls[0]
+	assetURL, wantSHA, version, err := st.ResolveSRSAsset(kind, code)
+	if err != nil {
+		return nil, err
+	}
+	key := strings.ToLower(strings.TrimSpace(kind)) + ":" + strings.ToLower(strings.TrimSpace(code))
+	cacheKey := assetURL + "|" + wantSHA + "|" + version
 
 	srsCacheMu.Lock()
-	if c, ok := srsCache[key]; ok && c.url == primaryURL && time.Since(c.loadedAt) < 6*time.Hour {
+	if c, ok := srsCache[key]; ok && c.cacheKey == cacheKey && time.Since(c.loadedAt) < 6*time.Hour {
 		srsCacheMu.Unlock()
 		return c.rs, nil
 	}
@@ -689,58 +665,62 @@ func loadSRSRuleSet(ctx context.Context, st *store.Store, kind, code string) (*S
 	cacheDir := filepath.Join(os.TempDir(), "lite-plus-geo-cache")
 	_ = os.MkdirAll(cacheDir, 0o700)
 	diskPath := filepath.Join(cacheDir, kind+"-"+code+".srs")
-	metaPath := diskPath + ".url"
-	if metaBytes, err := os.ReadFile(metaPath); err == nil && strings.TrimSpace(string(metaBytes)) == primaryURL {
+	metaPath := diskPath + ".meta"
+	if metaBytes, err := os.ReadFile(metaPath); err == nil && strings.TrimSpace(string(metaBytes)) == cacheKey {
 		if info, err := os.Stat(diskPath); err == nil && time.Since(info.ModTime()) < 24*time.Hour {
 			if raw, err := os.ReadFile(diskPath); err == nil {
-				if rs, err := ParseSRS(raw); err == nil {
-					srsCacheMu.Lock()
-					srsCache[key] = cachedSRS{rs: rs, url: primaryURL, loadedAt: time.Now()}
-					srsCacheMu.Unlock()
-					return rs, nil
+				if wantSHA == "" || sha256HexBytes(raw) == strings.ToLower(wantSHA) {
+					if rs, err := ParseSRS(raw); err == nil {
+						srsCacheMu.Lock()
+						srsCache[key] = cachedSRS{rs: rs, cacheKey: cacheKey, loadedAt: time.Now()}
+						srsCacheMu.Unlock()
+						return rs, nil
+					}
 				}
 			}
 		}
 	}
 
-	client := &http.Client{Timeout: 15 * time.Second}
-	var lastErr error
-	for _, u := range urls {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		req.Header.Set("User-Agent", "Lite-Plus")
-		resp, err := client.Do(req)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 20<<20))
-		resp.Body.Close()
-		if readErr != nil {
-			lastErr = readErr
-			continue
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			lastErr = fmt.Errorf("%s: HTTP %d", u, resp.StatusCode)
-			continue
-		}
-		rs, err := ParseSRS(body)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		_ = os.WriteFile(diskPath, body, 0o600)
-		_ = os.WriteFile(metaPath, []byte(primaryURL), 0o600)
-		srsCacheMu.Lock()
-		srsCache[key] = cachedSRS{rs: rs, url: primaryURL, loadedAt: time.Now()}
-		srsCacheMu.Unlock()
-		return rs, nil
+	client := srsHTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
 	}
-	if lastErr == nil {
-		lastErr = fmt.Errorf("failed to load %s:%s", kind, code)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
+	if err != nil {
+		return nil, err
 	}
-	return nil, lastErr
+	req.Header.Set("User-Agent", "Lite-Plus")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("download %s: %w", assetURL, err)
+	}
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 20<<20))
+	resp.Body.Close()
+	if readErr != nil {
+		return nil, fmt.Errorf("read %s: %w", assetURL, readErr)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("%s: HTTP %d", assetURL, resp.StatusCode)
+	}
+	if wantSHA != "" {
+		gotSHA := sha256HexBytes(body)
+		if !strings.EqualFold(gotSHA, wantSHA) {
+			return nil, fmt.Errorf("%s: sha256 mismatch (got %s, want %s)", assetURL, gotSHA, wantSHA)
+		}
+	}
+	rs, err := ParseSRS(body)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", assetURL, err)
+	}
+	_ = os.WriteFile(diskPath, body, 0o600)
+	_ = os.WriteFile(metaPath, []byte(cacheKey), 0o600)
+	srsCacheMu.Lock()
+	srsCache[key] = cachedSRS{rs: rs, cacheKey: cacheKey, loadedAt: time.Now()}
+	srsCacheMu.Unlock()
+	return rs, nil
+}
+
+func sha256HexBytes(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }

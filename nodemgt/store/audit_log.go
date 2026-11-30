@@ -46,6 +46,7 @@ var nodemgtAuditKeys = map[string]string{
 	"nodemgt.subscription.delete":      "audit.nodemgt_subscription_delete",
 	"nodemgt.subscription.upsert":      "audit.nodemgt_subscription_upsert",
 	"nodemgt.settings.set":             "audit.nodemgt_settings_set",
+	"nodemgt.geo.sync":                 "audit.nodemgt_geo_sync",
 	"nodemgt.node.upsert":              "audit.nodemgt_node_upsert",
 	"nodemgt.chain.upsert":             "audit.nodemgt_chain_upsert",
 	"nodemgt.chain.delete":             "audit.nodemgt_chain_delete",

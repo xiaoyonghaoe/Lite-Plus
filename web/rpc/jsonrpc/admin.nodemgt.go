@@ -83,6 +83,7 @@ func init() {
 	reg("nodemgt.diag.status", nodemgtDiagStatus, "nodemgt diagnostics")
 	reg("nodemgt.settings.get", nodemgtSettingsGet, "Get nodemgt certificate issuer settings")
 	reg("nodemgt.settings.set", nodemgtSettingsSet, "Save nodemgt certificate issuer settings")
+	reg("nodemgt.geo.sync", nodemgtGeoSync, "Sync Geodata manifest from configured GitHub repository")
 	reg("nodemgt.sub.cfkv.sync", nodemgtSubCFKVSync, "Sync subscriptions to Cloudflare KV")
 	reg("nodemgt.node.list", nodemgtNodeList, "List node dial-stack profiles")
 	reg("nodemgt.node.upsert", nodemgtNodeUpsert, "Save a node's outbound IP stack")
@@ -2336,6 +2337,8 @@ func nodemgtSettingsGet(ctx context.Context, _ *rpc.JsonRpcRequest) (any, *rpc.J
 	publishName, publishUserinfo := subhttp.MetadataPublishFlags(st)
 	cfKV := subhttp.LoadCFKVConfig(st)
 	cfKVState := subhttp.LoadCFKVSyncState(st)
+	geoCfg := st.GeoRepoConfig()
+	geoState := st.GeoRepoState()
 	return map[string]any{
 		"cf_api_token_set":           strings.TrimSpace(token) != "",
 		"acme_email":                 email,
@@ -2362,24 +2365,24 @@ func nodemgtSettingsGet(ctx context.Context, _ *rpc.JsonRpcRequest) (any, *rpc.J
 		"cf_kv_last_sync_at":         cfKVState.LastSyncAt,
 		"cf_kv_last_error":           cfKVState.LastError,
 		"cf_kv_last_result":          cfKVState.LastResult,
-		"geo_rule_sources":           st.GeoRuleSources(),
-		"geo_rule_builtins":          store.BuiltinGeoRuleSources(),
-		"geo_rule_defaults":          store.DefaultGeoRuleSources(),
+		"geo_repo_config":            geoCfg,
+		"geo_repo_state":             geoState,
+		"geo_repo_base_url":          store.ResolveGeoBaseURL(geoCfg),
 	}, nil
 }
 
 type cfKVSettingsPatch struct {
-	CFKVEnabled            *bool   `json:"cf_kv_enabled"`
-	CFKVAccountID          *string `json:"cf_kv_account_id"`
-	CFKVNamespaceID        *string `json:"cf_kv_namespace_id"`
-	CFKVAPIToken           *string `json:"cf_kv_api_token"`
-	CFKVClearToken         *bool   `json:"cf_kv_clear_token"`
-	CFKVPublicDomain       *string `json:"cf_kv_public_domain"`
-	CFKVSubPrefix          *string `json:"cf_kv_sub_prefix"`
-	CFKVTrafficThresholdMB *int    `json:"cf_kv_traffic_threshold_mb"`
-	CFKVMaxStaleMinutes    *int                   `json:"cf_kv_max_stale_minutes"`
-	CFKVDeleteRemoved      *bool                  `json:"cf_kv_delete_removed"`
-	GeoRuleSources         *[]store.GeoRuleSource `json:"geo_rule_sources"`
+	CFKVEnabled            *bool                `json:"cf_kv_enabled"`
+	CFKVAccountID          *string              `json:"cf_kv_account_id"`
+	CFKVNamespaceID        *string              `json:"cf_kv_namespace_id"`
+	CFKVAPIToken           *string              `json:"cf_kv_api_token"`
+	CFKVClearToken         *bool                `json:"cf_kv_clear_token"`
+	CFKVPublicDomain       *string              `json:"cf_kv_public_domain"`
+	CFKVSubPrefix          *string              `json:"cf_kv_sub_prefix"`
+	CFKVTrafficThresholdMB *int                 `json:"cf_kv_traffic_threshold_mb"`
+	CFKVMaxStaleMinutes    *int                 `json:"cf_kv_max_stale_minutes"`
+	CFKVDeleteRemoved      *bool                `json:"cf_kv_delete_removed"`
+	GeoRepoConfig          *store.GeoRepoConfig `json:"geo_repo_config"`
 }
 
 type nodemgtSettingsPatch struct {
@@ -2636,10 +2639,11 @@ func nodemgtSettingsSet(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc
 			return nil, nodemgtErr(err)
 		}
 	}
-	if p.GeoRuleSources != nil {
-		if err := st.SetGeoRuleSources(*p.GeoRuleSources); err != nil {
+	if p.GeoRepoConfig != nil {
+		if _, err := st.SetGeoRepoConfig(*p.GeoRepoConfig); err != nil {
 			return nil, nodemgtErr(err)
 		}
+		routetest.ClearSRSCache()
 	}
 	subhttp.InvalidateCache()
 	changed := nodemgtSettingsChanged(p, prev)
@@ -2683,6 +2687,48 @@ func nodemgtSubCFKVSync(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc
 	}
 	_ = nodemgtAudit(ctx, st, "nodemgt.sub.cfkv.sync", "nodemgt", fmt.Sprintf("pushed=%d skipped=%d deleted=%d", res.Pushed, res.Skipped, res.Deleted))
 	return res, nil
+}
+
+func nodemgtGeoSync(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
+	if err := denyAPIKey(ctx); err != nil {
+		return nil, err
+	}
+	var p struct {
+		PushNodes *bool                `json:"push_nodes"`
+		Config    *store.GeoRepoConfig `json:"geo_repo_config"`
+	}
+	_ = req.BindParams(&p)
+	st := nodemgtST()
+	if p.Config != nil {
+		if _, err := st.SetGeoRepoConfig(*p.Config); err != nil {
+			return nil, nodemgtErr(err)
+		}
+	}
+	state, versionChanged, err := st.SyncGeoRepo(ctx, nil)
+	if err != nil {
+		return nil, rpc.MakeError(rpc.InternalError, err.Error(), nil)
+	}
+	routetest.ClearSRSCache()
+	pushedCount := 0
+	if p.PushNodes != nil && *p.PushNodes {
+		if ids, err := st.NodeIDsWithGeoRoutes(); err == nil && len(ids) > 0 {
+			nodemgtPushNodes(st, ids...)
+			pushedCount = len(ids)
+		}
+	}
+	ver := ""
+	if state.Manifest != nil {
+		ver = state.Manifest.Version
+	}
+	_ = nodemgtAudit(ctx, st, "nodemgt.geo.sync", "nodemgt", fmt.Sprintf("version=%s pushed=%d", ver, pushedCount))
+	cfg := st.GeoRepoConfig()
+	return map[string]any{
+		"geo_repo_config":   cfg,
+		"geo_repo_state":    state,
+		"geo_repo_base_url": store.ResolveGeoBaseURL(cfg),
+		"version_changed":   versionChanged,
+		"pushed_nodes":      pushedCount,
+	}, nil
 }
 
 func nodemgtRouteTest(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {

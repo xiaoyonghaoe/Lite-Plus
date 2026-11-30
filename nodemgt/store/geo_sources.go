@@ -2,227 +2,440 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
+	"path"
+	"regexp"
 	"strings"
+
+	"github.com/nuomiiiii/lite/nodemgt/models"
 )
 
-const SettingGeoRuleSources = "geo_rule_sources"
+const (
+	SettingGeoRepoConfig = "geo_repo_config"
+	SettingGeoRepoState  = "geo_repo_state"
+)
 
-type GeoRuleSource struct {
-	Kind    string `json:"kind"`              // "geosite" or "geoip"
-	Code    string `json:"code"`              // e.g. "china-list", "cn", "private"
-	Label   string `json:"label"`             // display name
-	URL     string `json:"url,omitempty"`     // legacy alias for srs_url
-	SRSURL  string `json:"srs_url,omitempty"` // sing-box .srs download URL
-	DatURL  string `json:"dat_url,omitempty"` // xray .dat download URL
-	Enabled bool   `json:"enabled"`
-	Builtin bool   `json:"builtin,omitempty"`
+var (
+	validGeoRepoRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+	validGeoCodeRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._!-]*$`)
+)
+
+// GeoRepoConfig points Lite-Plus and all agents strictly to the operator's own
+// GitHub rules repository (e.g. "xiaoyonghaoe/geo-rules", branch "release").
+type GeoRepoConfig struct {
+	Repo                 string `json:"repo"`
+	Branch               string `json:"branch"`
+	PathPrefix           string `json:"path_prefix"`
+	MirrorBaseURL        string `json:"mirror_base_url"`
+	RefreshIntervalHours int    `json:"refresh_interval_hours"`
 }
 
-// BuiltinGeoRuleSources returns the built-in upstream rules shown in the route
-// condition dropdown. Agents already know how to fetch these by default.
-func BuiltinGeoRuleSources() []GeoRuleSource {
-	return []GeoRuleSource{
-		{
-			Kind:    "geosite",
-			Code:    "china-list",
-			Label:   "中国域名 (dnsmasq-china-list)",
-			SRSURL:  "https://raw.githubusercontent.com/OriginVorfeed/singbox-china-list/main/geosite-cn.srs",
-			DatURL:  "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat",
-			Enabled: true,
-			Builtin: true,
-		},
-		{
-			Kind:    "geosite",
-			Code:    "cn",
-			Label:   "中国域名 (v2fly/SagerNet)",
-			SRSURL:  "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs",
-			DatURL:  "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat",
-			Enabled: true,
-			Builtin: true,
-		},
-		{
-			Kind:    "geosite",
-			Code:    "geolocation-!cn",
-			Label:   "非中国域名",
-			SRSURL:  "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-geolocation-!cn.srs",
-			DatURL:  "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat",
-			Enabled: true,
-			Builtin: true,
-		},
-		{
-			Kind:    "geosite",
-			Code:    "category-ads-all",
-			Label:   "常见广告域名",
-			SRSURL:  "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs",
-			DatURL:  "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat",
-			Enabled: true,
-			Builtin: true,
-		},
-		{
-			Kind:    "geosite",
-			Code:    "openai",
-			Label:   "OpenAI / ChatGPT",
-			SRSURL:  "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-openai.srs",
-			DatURL:  "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat",
-			Enabled: true,
-			Builtin: true,
-		},
-		{
-			Kind:    "geosite",
-			Code:    "google",
-			Label:   "Google",
-			SRSURL:  "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-google.srs",
-			DatURL:  "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat",
-			Enabled: true,
-			Builtin: true,
-		},
-		{
-			Kind:    "geosite",
-			Code:    "youtube",
-			Label:   "YouTube",
-			SRSURL:  "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-youtube.srs",
-			DatURL:  "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat",
-			Enabled: true,
-			Builtin: true,
-		},
-		{
-			Kind:    "geosite",
-			Code:    "netflix",
-			Label:   "Netflix",
-			SRSURL:  "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-netflix.srs",
-			DatURL:  "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat",
-			Enabled: true,
-			Builtin: true,
-		},
-		{
-			Kind:    "geosite",
-			Code:    "telegram",
-			Label:   "Telegram",
-			SRSURL:  "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-telegram.srs",
-			DatURL:  "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat",
-			Enabled: true,
-			Builtin: true,
-		},
-		{
-			Kind:    "geosite",
-			Code:    "apple",
-			Label:   "Apple",
-			SRSURL:  "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-apple.srs",
-			DatURL:  "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat",
-			Enabled: true,
-			Builtin: true,
-		},
-		{
-			Kind:    "geosite",
-			Code:    "github",
-			Label:   "GitHub",
-			SRSURL:  "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-github.srs",
-			DatURL:  "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat",
-			Enabled: true,
-			Builtin: true,
-		},
-		{
-			Kind:    "geosite",
-			Code:    "private",
-			Label:   "私有/局域网域名",
-			SRSURL:  "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-private.srs",
-			DatURL:  "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat",
-			Enabled: true,
-			Builtin: true,
-		},
-		{
-			Kind:    "geoip",
-			Code:    "cn",
-			Label:   "中国 IP (Loyalsoldier/BGP 同源)",
-			SRSURL:  "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/cn.srs",
-			DatURL:  "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat",
-			Enabled: true,
-			Builtin: true,
-		},
-		{
-			Kind:    "geoip",
-			Code:    "private",
-			Label:   "内网私有 IP (内置)",
-			SRSURL:  "",
-			DatURL:  "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat",
-			Enabled: true,
-			Builtin: true,
-		},
+type GeoManifest struct {
+	SchemaVersion     int                    `json:"schema_version"`
+	Version           string                 `json:"version"`
+	GeneratedAt       string                 `json:"generated_at"`
+	StrictParity      bool                   `json:"strict_parity"`
+	Dat               GeoManifestDat         `json:"dat"`
+	Rules             GeoManifestRules       `json:"rules"`
+	ShadowrocketConfs []GeoManifestConfFile  `json:"shadowrocket_confs,omitempty"`
+}
+
+type GeoManifestDat struct {
+	Geosite *GeoManifestFile `json:"geosite,omitempty"`
+	GeoIP   *GeoManifestFile `json:"geoip,omitempty"`
+}
+
+type GeoManifestFile struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+	Size   int    `json:"size"`
+}
+
+type GeoManifestConfFile struct {
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+	Size   int    `json:"size"`
+}
+
+type GeoManifestRules struct {
+	Geosite []GeoManifestRuleEntry `json:"geosite"`
+	GeoIP   []GeoManifestRuleEntry `json:"geoip"`
+}
+
+type GeoManifestRuleEntry struct {
+	Code         string                   `json:"code"`
+	Label        string                   `json:"label"`
+	Group        string                   `json:"group"`
+	Count        int                      `json:"count"`
+	InDat        bool                     `json:"in_dat"`
+	SRS          *GeoManifestFile         `json:"srs,omitempty"`
+	Shadowrocket *GeoManifestShadowrocket `json:"shadowrocket,omitempty"`
+}
+
+type GeoManifestShadowrocket struct {
+	ListPath        string `json:"list_path"`
+	ListSHA256      string `json:"list_sha256"`
+	ListSize        int    `json:"list_size"`
+	ListCount       int    `json:"list_count"`
+	DomainSetPath   string `json:"domainset_path,omitempty"`
+	DomainSetSHA256 string `json:"domainset_sha256,omitempty"`
+	DomainSetSize   int    `json:"domainset_size,omitempty"`
+	DroppedRegex    int    `json:"dropped_regex"`
+}
+
+type GeoRepoState struct {
+	Manifest   *GeoManifest `json:"manifest,omitempty"`
+	LastSyncAt string       `json:"last_sync_at,omitempty"`
+	LastError  string       `json:"last_error,omitempty"`
+}
+
+// GeoRepoSnapshot is embedded into every node applyConfig snapshot so agents
+// download .srs and .dat strictly from the operator's repository with SHA256 verification.
+type GeoRepoSnapshot struct {
+	Repo       string            `json:"repo,omitempty"`
+	Branch     string            `json:"branch,omitempty"`
+	BaseURL    string            `json:"base_url,omitempty"`
+	Version    string            `json:"version,omitempty"`
+	DatURLs    map[string]string `json:"dat_urls,omitempty"`
+	DatSHA256  map[string]string `json:"dat_sha256,omitempty"`
+	SRSBaseURL string            `json:"srs_base_url,omitempty"`
+	SRSURLs    map[string]string `json:"srs_urls,omitempty"`
+	SRSSHA256  map[string]string `json:"srs_sha256,omitempty"`
+}
+
+func NormalizeGeoRepoConfig(cfg GeoRepoConfig) (GeoRepoConfig, error) {
+	cfg.Repo = strings.Trim(strings.TrimSpace(cfg.Repo), "/")
+	cfg.Repo = strings.TrimPrefix(cfg.Repo, "https://github.com/")
+	cfg.Repo = strings.TrimPrefix(cfg.Repo, "http://github.com/")
+	cfg.Repo = strings.TrimSuffix(cfg.Repo, ".git")
+	cfg.Repo = strings.Trim(cfg.Repo, "/")
+	if cfg.Repo != "" && !validGeoRepoRe.MatchString(cfg.Repo) {
+		return cfg, fmt.Errorf("%w: repo must be in owner/repo format", ErrInvalid)
 	}
-}
-
-func DefaultGeoRuleSources() []GeoRuleSource {
-	return BuiltinGeoRuleSources()
-}
-
-func NormalizeGeoRuleSources(rows []GeoRuleSource) []GeoRuleSource {
-	out := make([]GeoRuleSource, 0, len(rows))
-	seen := make(map[string]struct{}, len(rows))
-	for _, r := range rows {
-		kind := strings.ToLower(strings.TrimSpace(r.Kind))
-		if kind != "geosite" && kind != "geoip" {
-			continue
-		}
-		code := strings.ToLower(strings.TrimSpace(r.Code))
-		code = strings.TrimPrefix(code, kind+":")
-		if code == "" {
-			continue
-		}
-		key := kind + ":" + code
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-		label := strings.TrimSpace(r.Label)
-		if label == "" {
-			label = key
-		}
-		srsURL := strings.TrimSpace(r.SRSURL)
-		if srsURL == "" {
-			srsURL = strings.TrimSpace(r.URL)
-		}
-		datURL := strings.TrimSpace(r.DatURL)
-		out = append(out, GeoRuleSource{
-			Kind:    kind,
-			Code:    code,
-			Label:   label,
-			URL:     srsURL,
-			SRSURL:  srsURL,
-			DatURL:  datURL,
-			Enabled: r.Enabled,
-		})
+	cfg.Branch = strings.Trim(strings.TrimSpace(cfg.Branch), "/")
+	if cfg.Branch == "" {
+		cfg.Branch = "release"
 	}
-	return out
+	cfg.PathPrefix = strings.Trim(strings.TrimSpace(cfg.PathPrefix), "/")
+	if cfg.PathPrefix != "" {
+		cleaned, err := CleanGeoRelPath(cfg.PathPrefix)
+		if err != nil {
+			return cfg, fmt.Errorf("%w: invalid path_prefix: %v", ErrInvalid, err)
+		}
+		cfg.PathPrefix = cleaned
+	}
+	cfg.MirrorBaseURL = strings.TrimRight(strings.TrimSpace(cfg.MirrorBaseURL), "/")
+	if cfg.MirrorBaseURL != "" {
+		lower := strings.ToLower(cfg.MirrorBaseURL)
+		if !strings.HasPrefix(lower, "https://") && !strings.HasPrefix(lower, "http://") {
+			return cfg, fmt.Errorf("%w: mirror_base_url must start with http:// or https://", ErrInvalid)
+		}
+	}
+	if cfg.RefreshIntervalHours < 0 {
+		cfg.RefreshIntervalHours = 0
+	}
+	if cfg.RefreshIntervalHours > 720 {
+		cfg.RefreshIntervalHours = 720
+	}
+	return cfg, nil
 }
 
-// GeoRuleSources returns user-configured custom Geodata sources (empty slice by default).
-func (s *Store) GeoRuleSources() []GeoRuleSource {
-	raw, err := s.GetSetting(SettingGeoRuleSources)
+func CleanGeoRelPath(rel string) (string, error) {
+	rel = strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/")
+	if rel == "" {
+		return "", fmt.Errorf("empty path")
+	}
+	if strings.HasPrefix(rel, "/") || strings.Contains(rel, "://") {
+		return "", fmt.Errorf("must be relative path")
+	}
+	cleaned := path.Clean(rel)
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.Contains(cleaned, "/../") {
+		return "", fmt.Errorf("path traversal not allowed")
+	}
+	return cleaned, nil
+}
+
+// ResolveGeoAssetURL builds the download URL for a relative path inside the configured GitHub repository.
+func ResolveGeoAssetURL(cfg GeoRepoConfig, relPath string) (string, error) {
+	if strings.TrimSpace(cfg.Repo) == "" {
+		return "", fmt.Errorf("geodata github repository is not configured")
+	}
+	branch := strings.Trim(strings.TrimSpace(cfg.Branch), "/")
+	if branch == "" {
+		branch = "release"
+	}
+	cleaned, err := CleanGeoRelPath(relPath)
+	if err != nil {
+		return "", err
+	}
+	fullRel := cleaned
+	if prefix := strings.Trim(strings.TrimSpace(cfg.PathPrefix), "/"); prefix != "" {
+		fullRel = prefix + "/" + cleaned
+	}
+	mirror := strings.TrimRight(strings.TrimSpace(cfg.MirrorBaseURL), "/")
+	if mirror == "" {
+		return fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s", cfg.Repo, branch, fullRel), nil
+	}
+	if strings.Contains(mirror, "{repo}") || strings.Contains(mirror, "{branch}") || strings.Contains(mirror, "{path}") {
+		r := strings.NewReplacer("{repo}", cfg.Repo, "{branch}", branch, "{path}", fullRel)
+		return r.Replace(mirror), nil
+	}
+	lower := strings.ToLower(mirror)
+	if strings.Contains(lower, "jsdelivr.net/gh") {
+		return fmt.Sprintf("%s/%s@%s/%s", mirror, cfg.Repo, branch, fullRel), nil
+	}
+	if strings.Contains(lower, "raw.githubusercontent.com") {
+		return fmt.Sprintf("%s/%s/%s/%s", mirror, cfg.Repo, branch, fullRel), nil
+	}
+	// Generic reverse proxy prefix pointing at the release branch root (or GitHub raw proxy).
+	return fmt.Sprintf("%s/%s", mirror, fullRel), nil
+}
+
+// ResolveGeoBaseURL returns the base URL prefix (without trailing slash) for the configured repo.
+func ResolveGeoBaseURL(cfg GeoRepoConfig) string {
+	u, err := ResolveGeoAssetURL(cfg, "manifest.json")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSuffix(u, "/manifest.json")
+}
+
+func (s *Store) GeoRepoConfig() GeoRepoConfig {
+	def := GeoRepoConfig{Branch: "release", RefreshIntervalHours: 24}
+	raw, err := s.GetSetting(SettingGeoRepoConfig)
 	if err != nil || strings.TrimSpace(raw) == "" {
-		return []GeoRuleSource{}
+		return def
 	}
-	var rows []GeoRuleSource
-	if err := json.Unmarshal([]byte(raw), &rows); err != nil {
-		return []GeoRuleSource{}
+	var cfg GeoRepoConfig
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return def
 	}
-	return NormalizeGeoRuleSources(rows)
+	if cfg.Branch == "" {
+		cfg.Branch = "release"
+	}
+	return cfg
 }
 
-func (s *Store) SetGeoRuleSources(rows []GeoRuleSource) error {
-	cleaned := NormalizeGeoRuleSources(rows)
+func (s *Store) SetGeoRepoConfig(cfg GeoRepoConfig) (GeoRepoConfig, error) {
+	cleaned, err := NormalizeGeoRepoConfig(cfg)
+	if err != nil {
+		return cleaned, err
+	}
 	raw, err := json.Marshal(cleaned)
+	if err != nil {
+		return cleaned, err
+	}
+	if err := s.SetSetting(SettingGeoRepoConfig, string(raw)); err != nil {
+		return cleaned, err
+	}
+	return cleaned, nil
+}
+
+func (s *Store) GeoRepoState() GeoRepoState {
+	raw, err := s.GetSetting(SettingGeoRepoState)
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return GeoRepoState{}
+	}
+	var st GeoRepoState
+	if err := json.Unmarshal([]byte(raw), &st); err != nil {
+		return GeoRepoState{}
+	}
+	if st.Manifest != nil {
+		if st.Manifest.Rules.Geosite == nil {
+			st.Manifest.Rules.Geosite = []GeoManifestRuleEntry{}
+		}
+		if st.Manifest.Rules.GeoIP == nil {
+			st.Manifest.Rules.GeoIP = []GeoManifestRuleEntry{}
+		}
+	}
+	return st
+}
+
+func (s *Store) SetGeoRepoState(state GeoRepoState) error {
+	raw, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
-	return s.SetSetting(SettingGeoRuleSources, string(raw))
+	return s.SetSetting(SettingGeoRepoState, string(raw))
 }
 
-func (s *Store) EnabledGeoSourcesForSnapshot() []GeoRuleSource {
-	all := s.GeoRuleSources()
-	out := make([]GeoRuleSource, 0, len(all))
-	for _, r := range all {
-		if r.Enabled && (r.SRSURL != "" || r.DatURL != "") {
-			out = append(out, r)
+// FindManifestRule looks up a rule entry by kind ("geosite"/"geoip") and code in the cached manifest.
+func (m *GeoManifest) FindRule(kind, code string) (*GeoManifestRuleEntry, bool) {
+	if m == nil {
+		return nil, false
+	}
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	code = strings.ToLower(strings.TrimSpace(code))
+	var list []GeoManifestRuleEntry
+	switch kind {
+	case "geosite":
+		list = m.Rules.Geosite
+	case "geoip":
+		list = m.Rules.GeoIP
+	default:
+		return nil, false
+	}
+	for i := range list {
+		if strings.ToLower(list[i].Code) == code {
+			return &list[i], true
+		}
+	}
+	return nil, false
+}
+
+// ResolveSRSAsset returns the strict single-repo download URL and optional sha256/version
+// for a given kind ("geosite"/"geoip") and code. Never falls back to any third-party upstream.
+func (s *Store) ResolveSRSAsset(kind, code string) (assetURL, sha256Hex, version string, err error) {
+	cfg := s.GeoRepoConfig()
+	if strings.TrimSpace(cfg.Repo) == "" {
+		return "", "", "", fmt.Errorf("geodata github repository is not configured")
+	}
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	code = strings.ToLower(strings.TrimSpace(code))
+	if (kind != "geosite" && kind != "geoip") || !validGeoCodeRe.MatchString(code) {
+		return "", "", "", fmt.Errorf("invalid geo rule %s:%s", kind, code)
+	}
+	rel := fmt.Sprintf("srs/%s/%s.srs", kind, code)
+	state := s.GeoRepoState()
+	if state.Manifest != nil {
+		version = state.Manifest.Version
+		if entry, ok := state.Manifest.FindRule(kind, code); ok && entry.SRS != nil && entry.SRS.Path != "" {
+			rel = entry.SRS.Path
+			sha256Hex = entry.SRS.SHA256
+		}
+	}
+	u, err := ResolveGeoAssetURL(cfg, rel)
+	if err != nil {
+		return "", "", "", err
+	}
+	return u, sha256Hex, version, nil
+}
+
+// BuildGeoRepoSnapshot creates the compact repo specification embedded in applyConfig snapshots.
+func (s *Store) BuildGeoRepoSnapshot(routes []models.Route) *GeoRepoSnapshot {
+	cfg := s.GeoRepoConfig()
+	if strings.TrimSpace(cfg.Repo) == "" {
+		return nil
+	}
+	baseURL := ResolveGeoBaseURL(cfg)
+	if baseURL == "" {
+		return nil
+	}
+	state := s.GeoRepoState()
+	snap := &GeoRepoSnapshot{
+		Repo:       cfg.Repo,
+		Branch:     cfg.Branch,
+		BaseURL:    baseURL,
+		DatURLs:    map[string]string{},
+		DatSHA256:  map[string]string{},
+		SRSBaseURL: baseURL + "/srs",
+		SRSURLs:    map[string]string{},
+		SRSSHA256:  map[string]string{},
+	}
+	geositeDatRel := "dat/geosite.dat"
+	geoipDatRel := "dat/geoip.dat"
+	if state.Manifest != nil {
+		snap.Version = state.Manifest.Version
+		if state.Manifest.Dat.Geosite != nil && state.Manifest.Dat.Geosite.Path != "" {
+			geositeDatRel = state.Manifest.Dat.Geosite.Path
+			if state.Manifest.Dat.Geosite.SHA256 != "" {
+				snap.DatSHA256["geosite.dat"] = state.Manifest.Dat.Geosite.SHA256
+			}
+		}
+		if state.Manifest.Dat.GeoIP != nil && state.Manifest.Dat.GeoIP.Path != "" {
+			geoipDatRel = state.Manifest.Dat.GeoIP.Path
+			if state.Manifest.Dat.GeoIP.SHA256 != "" {
+				snap.DatSHA256["geoip.dat"] = state.Manifest.Dat.GeoIP.SHA256
+			}
+		}
+	}
+	if u, err := ResolveGeoAssetURL(cfg, geositeDatRel); err == nil {
+		snap.DatURLs["geosite.dat"] = u
+	}
+	if u, err := ResolveGeoAssetURL(cfg, geoipDatRel); err == nil {
+		snap.DatURLs["geoip.dat"] = u
+	}
+
+	// Include exact URL + SHA256 for every geosite/geoip rule referenced by enabled routes.
+	geositeCodes, geoipCodes := collectGeoCodesFromRoutes(routes)
+	addRule := func(kind, code string) {
+		rel := fmt.Sprintf("srs/%s/%s.srs", kind, code)
+		sha := ""
+		if state.Manifest != nil {
+			if entry, ok := state.Manifest.FindRule(kind, code); ok && entry.SRS != nil {
+				if entry.SRS.Path != "" {
+					rel = entry.SRS.Path
+				}
+				sha = entry.SRS.SHA256
+			}
+		}
+		if u, err := ResolveGeoAssetURL(cfg, rel); err == nil {
+			key := kind + ":" + code
+			snap.SRSURLs[key] = u
+			if sha != "" {
+				snap.SRSSHA256[key] = sha
+			}
+		}
+	}
+	for _, code := range geositeCodes {
+		addRule("geosite", code)
+	}
+	for _, code := range geoipCodes {
+		addRule("geoip", code)
+	}
+	return snap
+}
+
+func collectGeoCodesFromRoutes(routes []models.Route) (geosite, geoip []string) {
+	seenSite := map[string]struct{}{}
+	seenIP := map[string]struct{}{}
+	for _, r := range routes {
+		if !r.Enabled {
+			continue
+		}
+		var body struct {
+			Domain string `json:"domain"`
+			IP     string `json:"ip"`
+		}
+		if err := json.Unmarshal([]byte(r.RuleJSON), &body); err != nil {
+			continue
+		}
+		for _, tok := range splitGeoRuleTokens(body.Domain) {
+			if strings.HasPrefix(tok, "geosite:") {
+				code := strings.TrimPrefix(tok, "geosite:")
+				if validGeoCodeRe.MatchString(code) {
+					if _, ok := seenSite[code]; !ok {
+						seenSite[code] = struct{}{}
+						geosite = append(geosite, code)
+					}
+				}
+			}
+		}
+		for _, tok := range splitGeoRuleTokens(body.IP) {
+			if strings.HasPrefix(tok, "geoip:") {
+				code := strings.TrimPrefix(tok, "geoip:")
+				if validGeoCodeRe.MatchString(code) {
+					if _, ok := seenIP[code]; !ok {
+						seenIP[code] = struct{}{}
+						geoip = append(geoip, code)
+					}
+				}
+			}
+		}
+	}
+	return geosite, geoip
+}
+
+func splitGeoRuleTokens(raw string) []string {
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == '\n' || r == '\r' || r == ';'
+	})
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.ToLower(strings.TrimSpace(p))
+		if p != "" {
+			out = append(out, p)
 		}
 	}
 	return out
