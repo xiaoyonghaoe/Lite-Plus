@@ -18,6 +18,7 @@ const (
 var (
 	validGeoRepoRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 	validGeoCodeRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._!-]*$`)
+	validGeoRefRe  = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 )
 
 // GeoRepoConfig points Lite-Plus and all agents strictly to the operator's own
@@ -31,9 +32,10 @@ type GeoRepoConfig struct {
 }
 
 type GeoManifest struct {
-	SchemaVersion     int                    `json:"schema_version"`
-	Version           string                 `json:"version"`
-	GeneratedAt       string                 `json:"generated_at"`
+	SchemaVersion     int                   `json:"schema_version"`
+	Version           string                `json:"version"`
+	Ref               string                `json:"ref,omitempty"`
+	GeneratedAt       string                `json:"generated_at"`
 	StrictParity      bool                   `json:"strict_parity"`
 	Dat               GeoManifestDat         `json:"dat"`
 	Rules             GeoManifestRules       `json:"rules"`
@@ -154,6 +156,29 @@ func CleanGeoRelPath(rel string) (string, error) {
 		return "", fmt.Errorf("path traversal not allowed")
 	}
 	return cleaned, nil
+}
+
+func CleanGeoRef(ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(ref, "/") || strings.HasSuffix(ref, "/") || strings.Contains(ref, "..") || strings.Contains(ref, "//") {
+		return "", fmt.Errorf("invalid git ref %q", ref)
+	}
+	if !validGeoRefRe.MatchString(ref) {
+		return "", fmt.Errorf("invalid git ref %q", ref)
+	}
+	return ref, nil
+}
+
+// WithRef returns a shallow copy of cfg pinned to an immutable Git ref/tag when ref is valid.
+func (cfg GeoRepoConfig) WithRef(ref string) GeoRepoConfig {
+	cleaned, err := CleanGeoRef(ref)
+	if err == nil && cleaned != "" {
+		cfg.Branch = cleaned
+	}
+	return cfg
 }
 
 // ResolveGeoAssetURL builds the download URL for a relative path inside the configured GitHub repository.
@@ -298,14 +323,16 @@ func (s *Store) ResolveSRSAsset(kind, code string) (assetURL, sha256Hex, version
 	}
 	rel := fmt.Sprintf("srs/%s/%s.srs", kind, code)
 	state := s.GeoRepoState()
+	assetCfg := cfg
 	if state.Manifest != nil {
 		version = state.Manifest.Version
+		assetCfg = cfg.WithRef(state.Manifest.Ref)
 		if entry, ok := state.Manifest.FindRule(kind, code); ok && entry.SRS != nil && entry.SRS.Path != "" {
 			rel = entry.SRS.Path
 			sha256Hex = entry.SRS.SHA256
 		}
 	}
-	u, err := ResolveGeoAssetURL(cfg, rel)
+	u, err := ResolveGeoAssetURL(assetCfg, rel)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -318,14 +345,18 @@ func (s *Store) BuildGeoRepoSnapshot(routes []models.Route) *GeoRepoSnapshot {
 	if strings.TrimSpace(cfg.Repo) == "" {
 		return nil
 	}
-	baseURL := ResolveGeoBaseURL(cfg)
+	state := s.GeoRepoState()
+	assetCfg := cfg
+	if state.Manifest != nil {
+		assetCfg = cfg.WithRef(state.Manifest.Ref)
+	}
+	baseURL := ResolveGeoBaseURL(assetCfg)
 	if baseURL == "" {
 		return nil
 	}
-	state := s.GeoRepoState()
 	snap := &GeoRepoSnapshot{
-		Repo:       cfg.Repo,
-		Branch:     cfg.Branch,
+		Repo:       assetCfg.Repo,
+		Branch:     assetCfg.Branch,
 		BaseURL:    baseURL,
 		DatURLs:    map[string]string{},
 		DatSHA256:  map[string]string{},
@@ -350,10 +381,10 @@ func (s *Store) BuildGeoRepoSnapshot(routes []models.Route) *GeoRepoSnapshot {
 			}
 		}
 	}
-	if u, err := ResolveGeoAssetURL(cfg, geositeDatRel); err == nil {
+	if u, err := ResolveGeoAssetURL(assetCfg, geositeDatRel); err == nil {
 		snap.DatURLs["geosite.dat"] = u
 	}
-	if u, err := ResolveGeoAssetURL(cfg, geoipDatRel); err == nil {
+	if u, err := ResolveGeoAssetURL(assetCfg, geoipDatRel); err == nil {
 		snap.DatURLs["geoip.dat"] = u
 	}
 
@@ -370,7 +401,7 @@ func (s *Store) BuildGeoRepoSnapshot(routes []models.Route) *GeoRepoSnapshot {
 				sha = entry.SRS.SHA256
 			}
 		}
-		if u, err := ResolveGeoAssetURL(cfg, rel); err == nil {
+		if u, err := ResolveGeoAssetURL(assetCfg, rel); err == nil {
 			key := kind + ":" + code
 			snap.SRSURLs[key] = u
 			if sha != "" {

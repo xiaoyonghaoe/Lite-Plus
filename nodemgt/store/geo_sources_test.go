@@ -124,3 +124,75 @@ func TestSyncGeoRepoAndSnapshot(t *testing.T) {
 	require.Equal(t, baseURL+"/srs/geoip/cn.srs", snap.SRSURLs["geoip:cn"])
 	require.Equal(t, "eee555", snap.SRSSHA256["geoip:cn"])
 }
+
+func TestGeoManifestImmutableRefPinning(t *testing.T) {
+	manifestJSON := `{
+  "schema_version": 1,
+  "version": "2026.12.02-0650",
+  "ref": "r-2026.12.02-0650",
+  "generated_at": "2026-12-02T06:50:00Z",
+  "strict_parity": true,
+  "dat": {
+    "geosite": { "path": "dat/geosite.dat", "sha256": "aaa111", "size": 100 },
+    "geoip": { "path": "dat/geoip.dat", "sha256": "bbb222", "size": 200 }
+  },
+  "rules": {
+    "geosite": [
+      {
+        "code": "cn",
+        "label": "中国大陆",
+        "group": "直连",
+        "count": 10,
+        "in_dat": true,
+        "srs": { "path": "srs/geosite/cn.srs", "sha256": "ccc333", "size": 50 }
+      }
+    ],
+    "geoip": []
+  }
+}`
+	var fetchedURL string
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			fetchedURL = r.URL.String()
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(manifestJSON)),
+				Request:    r,
+			}, nil
+		}),
+	}
+
+	st := testDB(t)
+	_, err := st.SetGeoRepoConfig(GeoRepoConfig{
+		Repo:   "xiaoyonghaoe/geo-rules",
+		Branch: "release",
+	})
+	require.NoError(t, err)
+
+	state, changed, err := st.SyncGeoRepo(context.Background(), client)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, "https://raw.githubusercontent.com/xiaoyonghaoe/geo-rules/release/manifest.json", fetchedURL)
+	require.Equal(t, "r-2026.12.02-0650", state.Manifest.Ref)
+
+	srsURL, sha, ver, err := st.ResolveSRSAsset("geosite", "cn")
+	require.NoError(t, err)
+	require.Equal(t, "https://raw.githubusercontent.com/xiaoyonghaoe/geo-rules/r-2026.12.02-0650/srs/geosite/cn.srs", srsURL)
+	require.Equal(t, "ccc333", sha)
+	require.Equal(t, "2026.12.02-0650", ver)
+
+	routes := []models.Route{
+		{Enabled: true, RuleJSON: `{"outbound_id":"direct","domain":"geosite:cn"}`},
+	}
+	snap := st.BuildGeoRepoSnapshot(routes)
+	require.NotNil(t, snap)
+	require.Equal(t, "r-2026.12.02-0650", snap.Branch)
+	require.Equal(t, "https://raw.githubusercontent.com/xiaoyonghaoe/geo-rules/r-2026.12.02-0650", snap.BaseURL)
+	require.Equal(t, "https://raw.githubusercontent.com/xiaoyonghaoe/geo-rules/r-2026.12.02-0650/dat/geosite.dat", snap.DatURLs["geosite.dat"])
+	require.Equal(t, "https://raw.githubusercontent.com/xiaoyonghaoe/geo-rules/r-2026.12.02-0650/srs/geosite/cn.srs", snap.SRSURLs["geosite:cn"])
+
+	// Invalid ref with path traversal must be rejected.
+	_, err = ValidateGeoManifest([]byte(`{"schema_version":1,"version":"v1","ref":"../main","rules":{"geosite":[],"geoip":[]}}`))
+	require.Error(t, err)
+}

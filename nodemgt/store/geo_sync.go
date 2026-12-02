@@ -25,6 +25,13 @@ func ValidateGeoManifest(raw []byte) (*GeoManifest, error) {
 	if mf.Version == "" {
 		return nil, fmt.Errorf("manifest version is required")
 	}
+	if mf.Ref != "" {
+		ref, err := CleanGeoRef(mf.Ref)
+		if err != nil {
+			return nil, fmt.Errorf("invalid manifest ref: %w", err)
+		}
+		mf.Ref = ref
+	}
 	if mf.Dat.Geosite != nil && mf.Dat.Geosite.Path != "" {
 		p, err := CleanGeoRelPath(mf.Dat.Geosite.Path)
 		if err != nil {
