@@ -119,3 +119,49 @@ func TestGetRenewalPlanDefaultNextMonthAndProjection(t *testing.T) {
 	})
 	require.Error(t, err)
 }
+
+func TestGetRenewalPlanMonthEndClampingPreservesAnchorDay(t *testing.T) {
+	db := billingTestDB(t)
+	now := beijingTime(2026, time.December, 8, 12, 0).UTC()
+	saveFX(t, db, now, "7.0", "1.35")
+
+	exp29 := beijingTime(2026, time.December, 29, 0, 0).UTC()
+	exp31 := beijingTime(2026, time.December, 31, 0, 0).UTC()
+	saveClient(t, db, models.Client{
+		UUID: "c-29", Name: "Day29 Monthly", Price: 6, Currency: "USD", BillingCycle: 30, ExpiredAt: &exp29,
+	})
+	saveClient(t, db, models.Client{
+		UUID: "c-31", Name: "Day31 Monthly", Price: 10, Currency: "USD", BillingCycle: 30, ExpiredAt: &exp31,
+	})
+	require.NoError(t, EnsureInitialPriceVersions(db, now.AddDate(0, -1, 0)))
+
+	cases := []struct {
+		month  string
+		want29 string
+		want31 string
+	}{
+		{"2027-01", "2027-01-29", "2027-01-31"},
+		{"2027-02", "2027-02-28", "2027-02-28"}, // non-leap Feb clamps 29 & 31 -> Feb 28
+		{"2027-03", "2027-03-29", "2027-03-31"}, // anchor day restored in March
+		{"2027-04", "2027-04-29", "2027-04-30"}, // 30-day April clamps 31 -> Apr 30
+		{"2028-02", "2028-02-29", "2028-02-29"}, // leap-year Feb preserves 29 and clamps 31 -> Feb 29
+	}
+
+	for _, tc := range cases {
+		plan, err := GetRenewalPlan(context.Background(), db, RenewalPlanQuery{
+			Currency: "USD",
+			Month:    tc.month,
+			Now:      now,
+		})
+		require.NoError(t, err, tc.month)
+		require.Equal(t, 2, plan.ServerCount, "month %s must include both servers", tc.month)
+		require.Equal(t, "16.000000", plan.TotalAmount, tc.month)
+
+		gotByClient := map[string]string{}
+		for _, item := range plan.Items {
+			gotByClient[item.Client] = item.DueAt.In(BeijingLocation).Format("2006-01-02")
+		}
+		assert.Equal(t, tc.want29, gotByClient["c-29"], "month %s c-29", tc.month)
+		assert.Equal(t, tc.want31, gotByClient["c-31"], "month %s c-31", tc.month)
+	}
+}

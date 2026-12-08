@@ -202,11 +202,13 @@ func renewalDatesInMonth(expiredAt time.Time, timezone string, cycleDays int, no
 	if cycleDays <= 0 || !monthStart.Before(monthEnd) {
 		return nil, false, false
 	}
-	cur := expiredAt.UTC()
+	anchor := expiredAt.UTC()
+	cur := anchor
 	if !cur.Before(monthEnd) {
 		return nil, false, false
 	}
 
+	step := 0
 	if cur.Before(monthStart) {
 		// Already expired prior to both today and the target month: do not invent
 		// projected renewals for abandoned/unrenewed servers.
@@ -217,8 +219,9 @@ func renewalDatesInMonth(expiredAt time.Time, timezone string, cycleDays int, no
 		// expiring later this month): project renewals forward into the target month.
 		projected = true
 		const maxAdvance = 240
-		for i := 0; i < maxAdvance && cur.Before(monthStart); i++ {
-			next, err := expiry.Advance(cur, timezone, cycleDays)
+		for step < maxAdvance && cur.Before(monthStart) {
+			step++
+			next, err := advanceRenewalFromAnchor(anchor, step, timezone, cycleDays)
 			if err != nil || !next.After(cur) {
 				return nil, false, false
 			}
@@ -234,13 +237,67 @@ func renewalDatesInMonth(expiredAt time.Time, timezone string, cycleDays int, no
 	const maxInMonth = 31
 	for i := 0; i < maxInMonth && !cur.Before(monthStart) && cur.Before(monthEnd); i++ {
 		dates = append(dates, cur)
-		next, err := expiry.Advance(cur, timezone, cycleDays)
+		step++
+		next, err := advanceRenewalFromAnchor(anchor, step, timezone, cycleDays)
 		if err != nil || !next.After(cur) {
 			break
 		}
 		cur = next
 	}
 	return dates, projected, overdue
+}
+
+func calendarCycleMonths(cycleDays int) int {
+	switch {
+	case cycleDays >= 27 && cycleDays <= 32:
+		return 1
+	case cycleDays >= 87 && cycleDays <= 95:
+		return 3
+	case cycleDays >= 175 && cycleDays <= 185:
+		return 6
+	case cycleDays >= 360 && cycleDays <= 370:
+		return 12
+	case cycleDays >= 720 && cycleDays <= 750:
+		return 24
+	case cycleDays >= 1080 && cycleDays <= 1150:
+		return 36
+	case cycleDays >= 1800 && cycleDays <= 1850:
+		return 60
+	default:
+		return 0
+	}
+}
+
+// advanceRenewalFromAnchor advances anchor by `step` billing cycles while keeping
+// the original anchor day-of-month and clamping to the target month's last day
+// (e.g. Dec 29 -> Jan 29 -> Feb 28 -> Mar 29, instead of overflowing into Mar 1).
+func advanceRenewalFromAnchor(anchor time.Time, step int, timezone string, cycleDays int) (time.Time, error) {
+	if step <= 0 {
+		return anchor.UTC(), nil
+	}
+	zone, err := expiry.NormalizeTimezone(timezone)
+	if err != nil {
+		zone = expiry.DefaultTimezone
+	}
+	loc := expiry.Location(zone)
+	local := anchor.In(loc)
+	year, month, day := local.Date()
+
+	if stepMonths := calendarCycleMonths(cycleDays); stepMonths > 0 {
+		totalMonths := year*12 + int(month) - 1 + step*stepMonths
+		targetYear := totalMonths / 12
+		targetMonth := time.Month(totalMonths%12 + 1)
+		lastDay := time.Date(targetYear, targetMonth+1, 0, 0, 0, 0, 0, time.UTC).Day()
+		targetDay := day
+		if targetDay > lastDay {
+			targetDay = lastDay
+		}
+		return expiry.KeepClockOnDate(anchor, zone, targetYear, targetMonth, targetDay)
+	}
+
+	target := time.Date(year, month, day, 12, 0, 0, 0, loc).AddDate(0, 0, step*cycleDays)
+	ty, tm, td := target.Date()
+	return expiry.KeepClockOnDate(anchor, zone, ty, tm, td)
 }
 
 func convertRenewalMicros(nativeAmount int64, version models.BillingPriceVersion, to string, latestRates map[string]string, lockedRates map[uint64]map[string]string) (int64, bool) {
