@@ -21,6 +21,7 @@ func init() {
 	RegisterWithGroupAndMeta("getBillingServers", rpc.RoleAdmin, adminGetBillingServers, &rpc.MethodMeta{Name: "admin:getBillingServers", Summary: "List server billing terms and totals"})
 	RegisterWithGroupAndMeta("getBillingMonthly", rpc.RoleAdmin, adminGetBillingMonthly, &rpc.MethodMeta{Name: "admin:getBillingMonthly", Summary: "List monthly billing periods"})
 	RegisterWithGroupAndMeta("getBillingYearly", rpc.RoleAdmin, adminGetBillingYearly, &rpc.MethodMeta{Name: "admin:getBillingYearly", Summary: "List yearly billing periods"})
+	RegisterWithGroupAndMeta("getBillingRenewalPlan", rpc.RoleAdmin, adminGetBillingRenewalPlan, &rpc.MethodMeta{Name: "admin:getBillingRenewalPlan", Summary: "List servers requiring renewal in a target month and total projected bill"})
 	RegisterWithGroupAndMeta("getBillingEntries", rpc.RoleAdmin, adminGetBillingEntries, &rpc.MethodMeta{Name: "admin:getBillingEntries", Summary: "List immutable billing entries"})
 	RegisterWithGroupAndMeta("createBillingTrafficReset", rpc.RoleAdmin, adminCreateBillingTrafficReset, &rpc.MethodMeta{Name: "admin:createBillingTrafficReset", Summary: "Record a traffic reset cost"})
 	RegisterWithGroupAndMeta("createBillingIPChange", rpc.RoleAdmin, adminCreateBillingIPChange, &rpc.MethodMeta{Name: "admin:createBillingIPChange", Summary: "Record an IP change cost"})
@@ -37,6 +38,7 @@ type billingListParams struct {
 	Expiry           string `json:"expiry"`
 	Years            string `json:"years"`
 	Months           string `json:"months"`
+	Month            string `json:"month"`
 	Clients          string `json:"clients"`
 	Types            string `json:"types"`
 	Page             string `json:"page"`
@@ -100,6 +102,22 @@ func adminGetBillingYearly(ctx context.Context, req *rpc.JsonRpcRequest) (any, *
 		return nil, rpcErr
 	}
 	result, err := billing.GetYearly(ctx, dbcore.GetDBInstance(), query)
+	if err != nil {
+		return nil, billingRPCError(err)
+	}
+	return result, nil
+}
+
+func adminGetBillingRenewalPlan(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
+	var params billingListParams
+	if err := req.BindParams(&params); err != nil {
+		return nil, invalidBillingParams(err)
+	}
+	result, err := billing.GetRenewalPlan(ctx, dbcore.GetDBInstance(), billing.RenewalPlanQuery{
+		Currency: params.Currency,
+		Month:    params.Month,
+		Now:      time.Now().UTC(),
+	})
 	if err != nil {
 		return nil, billingRPCError(err)
 	}
