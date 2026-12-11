@@ -62,6 +62,7 @@ type Client struct {
 	EffectiveTrafficLimit  int64      `json:"effective_traffic_limit" gorm:"-"`
 	EffectiveTrafficType   string     `json:"effective_traffic_type" gorm:"-"`
 	DeploymentStatus       string     `json:"deployment_status" gorm:"-"`
+	PricePerTBCNY          *string    `json:"price_per_tb_cny,omitempty" gorm:"-"`
 	CreatedAt              time.Time  `json:"created_at"`
 	UpdatedAt              time.Time  `json:"updated_at"`
 }

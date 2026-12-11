@@ -99,6 +99,8 @@ type BillingServerRow struct {
 	ExpiryTimezone   string     `json:"expiry_timezone,omitempty"`
 	RemainingDays    *int       `json:"remaining_days"`
 	RemainingValue   *string    `json:"remaining_value"`
+	TrafficLimit     int64      `json:"traffic_limit"`
+	PricePerTBCNY    *string    `json:"price_per_tb_cny,omitempty"`
 }
 
 type ServerPage struct {
@@ -346,7 +348,7 @@ func GetServers(ctx context.Context, db *gorm.DB, query ServerQuery) (ServerPage
 		return ServerPage{}, err
 	}
 	var clients []models.Client
-	if err := db.WithContext(ctx).Select("uuid", "name", "region", "region_override", "group", "tags", "weight", "created_at", "expiry_timezone").Find(&clients).Error; err != nil {
+	if err := db.WithContext(ctx).Select("uuid", "name", "region", "region_override", "group", "tags", "weight", "created_at", "expiry_timezone", "traffic_limit").Find(&clients).Error; err != nil {
 		return ServerPage{}, err
 	}
 	clientByID := make(map[string]models.Client, len(clients))
@@ -439,6 +441,7 @@ func GetServers(ctx context.Context, db *gorm.DB, query ServerQuery) (ServerPage
 			if strings.TrimSpace(row.ExpiryTimezone) == "" {
 				row.ExpiryTimezone = expiry.DefaultTimezone
 			}
+			row.TrafficLimit = client.TrafficLimit
 		}
 		switch {
 		case version.PriceMicros == -MicrosPerUnit:
@@ -471,6 +474,11 @@ func GetServers(ctx context.Context, db *gorm.DB, query ServerQuery) (ServerPage
 			row.YearlyAverage = convertedLockedForecast(yearlyNative, version, currency, lockedRates)
 			value, _ := remainingValue(version, currency, latestRates, query.Now)
 			row.RemainingValue = value
+			ratesForTB := latestRates
+			if len(ratesForTB) == 0 && version.FXSnapshotID != nil {
+				ratesForTB = lockedRates[*version.FXSnapshotID]
+			}
+			row.PricePerTBCNY = PricePerTBCNYFromMicros(version.PriceMicros, version.Currency, version.BillingCycleDays, row.TrafficLimit, ratesForTB)
 		}
 		rows = append(rows, row)
 	}

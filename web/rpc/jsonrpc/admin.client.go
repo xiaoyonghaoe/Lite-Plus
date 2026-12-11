@@ -6,8 +6,11 @@ import (
 	"time"
 
 	"github.com/nuomiiiii/lite/database/auditlog"
+	"github.com/nuomiiiii/lite/database/billing"
 	"github.com/nuomiiiii/lite/database/clients"
+	"github.com/nuomiiiii/lite/database/dbcore"
 	"github.com/nuomiiiii/lite/database/metricstore"
+	"github.com/nuomiiiii/lite/database/models"
 	d_notification "github.com/nuomiiiii/lite/database/notification"
 	"github.com/nuomiiiii/lite/database/records"
 	"github.com/nuomiiiii/lite/pkg/rpc"
@@ -190,7 +193,7 @@ func adminRemoveClient(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.
 	return nil, nil
 }
 
-func adminGetClient(_ context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
+func adminGetClient(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
 	var params struct {
 		UUID string `json:"uuid"`
 	}
@@ -202,15 +205,20 @@ func adminGetClient(_ context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonR
 	if err != nil {
 		return nil, rpc.MakeError(rpc.InternalError, err.Error(), nil)
 	}
-	return clientWithoutToken(result), nil
+	out := clientWithoutToken(result)
+	slice := []models.Client{out}
+	billing.PopulateClientsPricePerTBCNY(ctx, dbcore.GetDBInstance(), slice)
+	return slice[0], nil
 }
 
-func adminListClients(_ context.Context, _ *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
+func adminListClients(ctx context.Context, _ *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
 	cls, err := listAdminClients()
 	if err != nil {
 		return nil, rpc.MakeError(rpc.InternalError, err.Error(), nil)
 	}
-	return clientsWithoutTokens(cls), nil
+	out := clientsWithoutTokens(cls)
+	billing.PopulateClientsPricePerTBCNY(ctx, dbcore.GetDBInstance(), out)
+	return out, nil
 }
 
 func adminGetClientToken(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
