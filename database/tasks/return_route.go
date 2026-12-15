@@ -935,7 +935,6 @@ func SaveReturnRouteResult(client string, result v2.RouteResultParams) error {
 	pathHops := buildMainlandPathHops(result.Hops, asns)
 
 	var event *models.ReturnRouteEvent
-	var statusSnapshot models.ReturnRouteStatus
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var status models.ReturnRouteStatus
 		find := tx.First(&status, "task_id = ?", task.Id)
@@ -965,7 +964,6 @@ func SaveReturnRouteResult(client string, result v2.RouteResultParams) error {
 				return err
 			}
 		}
-		statusSnapshot = status
 		if task.MainlandReachabilityEnabled {
 			class := classifyMainlandReachability(agentError, pathHops, line, task.ExpectedLine, status, targetReached, resolvedTarget)
 			if class.LineState != mainlandLineStateSwitching {
@@ -982,7 +980,6 @@ func SaveReturnRouteResult(client string, result v2.RouteResultParams) error {
 				if err := tx.Save(&status).Error; err != nil {
 					return err
 				}
-				statusSnapshot = status
 			}
 			if err := writeMainlandProbeSample(tx, task, class, now); err != nil {
 				return err
@@ -999,10 +996,6 @@ func SaveReturnRouteResult(client string, result v2.RouteResultParams) error {
 	if event != nil {
 		if shouldSendReturnRouteEventNotification(task, *event) {
 			go sendReturnRouteNotification(task, *event, false)
-		}
-	} else if shouldSendReturnRouteRepeatNotificationAfterObservation(task, statusSnapshot, line, now) {
-		if reminder := buildReturnRouteRepeatNotification(task, statusSnapshot, now); reminder != nil {
-			go sendReturnRouteNotification(task, *reminder, true)
 		}
 	}
 	return nil
@@ -1027,10 +1020,7 @@ func returnRouteSilenceBlocksSend(silenced, repeated bool, kind string) bool {
 }
 
 func shouldSendReturnRouteRepeatNotification(task models.ReturnRouteTask, status models.ReturnRouteStatus, now time.Time) bool {
-	if !task.Notify || status.State != "switched" || strings.TrimSpace(status.CurrentLine) == "" {
-		return false
-	}
-	return returnRouteRepeatNotificationDue(status.LastNotifiedAt, task.Cooldown, now)
+	return false
 }
 
 func shouldSendReturnRouteRepeatNotificationAfterObservation(task models.ReturnRouteTask, status models.ReturnRouteStatus, line string, now time.Time) bool {

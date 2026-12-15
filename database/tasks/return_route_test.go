@@ -657,28 +657,22 @@ func TestReturnRouteNotificationSwitchesAreIndependent(t *testing.T) {
 	}
 }
 
-func TestReturnRouteRepeatNotificationRequiresCooldownAndSwitchToggle(t *testing.T) {
+func TestReturnRouteDoesNotRepeatNotificationWhileSwitched(t *testing.T) {
 	now := time.Now().UTC()
-	last := now.Add(-239 * time.Second)
+	last := now.Add(-240 * time.Second)
 	task := models.ReturnRouteTask{Notify: true, Cooldown: 240}
 	status := models.ReturnRouteStatus{State: "switched", CurrentLine: "CMIN2", LastNotifiedAt: &last}
 
 	if shouldSendReturnRouteRepeatNotification(task, status, now) {
-		t.Fatal("repeat notification fired during the cooldown")
+		t.Fatal("repeat notification must not fire while remaining in switched state")
 	}
-	last = now.Add(-240 * time.Second)
-	status.LastNotifiedAt = &last
-	if !shouldSendReturnRouteRepeatNotification(task, status, now) {
-		t.Fatal("repeat notification did not fire after the cooldown")
+	if shouldSendReturnRouteRepeatNotificationAfterObservation(task, status, "CMIN2", now) {
+		t.Fatal("repeat notification after observation must not fire while remaining in switched state")
 	}
-	task.Notify = false
+	status.LastNotifiedAt = nil
+	task.Cooldown = 0
 	if shouldSendReturnRouteRepeatNotification(task, status, now) {
-		t.Fatal("repeat notification fired while switch notifications were disabled")
-	}
-	task.Notify = true
-	status.State = "healthy"
-	if shouldSendReturnRouteRepeatNotification(task, status, now) {
-		t.Fatal("repeat notification fired after the route recovered")
+		t.Fatal("repeat notification must not fire even when cooldown is 0")
 	}
 }
 
